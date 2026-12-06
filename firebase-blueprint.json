@@ -1,0 +1,113 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil privat peserta atau pembina Olimpiade OSN (PII terisolasi).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "bidang": { "type": "string", "enum": ["Matematika", "Informatika", "Fisika", "Kimia", "Biologi", "Astronomi", "Ekonomi", "Kebumian", "Geografi"] },
+        "school": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "whatsappNumber": { "type": "string", "minLength": 8, "maxLength": 24 },
+        "role": { "type": "string", "enum": ["participant", "coach"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "bidang", "school", "whatsappNumber", "role", "createdAt", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Entri papan peringkat harian kompetitif OSN tanpa data PII.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "school": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "bidang": { "type": "string", "enum": ["Matematika", "Informatika", "Fisika", "Kimia", "Biologi", "Astronomi", "Ekonomi", "Kebumian", "Geografi"] },
+        "dailyPoints": { "type": "integer" },
+        "totalPoints": { "type": "integer" },
+        "accuracyPct": { "type": "integer" },
+        "streakDays": { "type": "integer" },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "displayName", "school", "bidang", "dailyPoints", "totalPoints", "accuracyPct", "streakDays", "visibility", "createdAt", "updatedAt"]
+    },
+    "ScoreEvent": {
+      "title": "ScoreEvent",
+      "description": "Catatan pelaporan skor latihan peserta secara real-time.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "bidang": { "type": "string", "enum": ["Matematika", "Informatika", "Fisika", "Kimia", "Biologi", "Astronomi", "Ekonomi", "Kebumian", "Geografi"] },
+        "sessionTitle": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "scoreEarned": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "totalCount": { "type": "integer" },
+        "source": { "type": "string", "enum": ["whatsapp_bot", "dashboard_quiz", "google_forms", "api_sync"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "displayName", "bidang", "sessionTitle", "scoreEarned", "correctCount", "totalCount", "source", "createdAt"]
+    },
+    "BotSessionMessage": {
+      "title": "BotSessionMessage",
+      "description": "Riwayat percakapan peserta dengan Bot WhatsApp OSN.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sender": { "type": "string", "enum": ["user", "bot"] },
+        "commandType": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "bidang": { "type": "string", "enum": ["Matematika", "Informatika", "Fisika", "Kimia", "Biologi", "Astronomi", "Ekonomi", "Kebumian", "Geografi"] },
+        "messageText": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "sender", "commandType", "bidang", "messageText", "createdAt"]
+    },
+    "CompetitionSchedule": {
+      "title": "CompetitionSchedule",
+      "description": "Jadwal resmi tahapan OSN untuk pemantauan dan notifikasi otomatis.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "bidang": { "type": "string", "enum": ["Matematika", "Informatika", "Fisika", "Kimia", "Biologi", "Astronomi", "Ekonomi", "Kebumian", "Geografi", "Semua Bidang"] },
+        "stage": { "type": "string", "enum": ["OSN-K", "OSN-P", "OSN-N", "Pelatnas"] },
+        "eventDate": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "location": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Terjadwal", "Pendaftaran", "Berlangsung", "Selesai"] },
+        "notifyWhatsapp": { "type": "boolean" },
+        "notifyEmail": { "type": "boolean" },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "title", "bidang", "stage", "eventDate", "location", "status", "notifyWhatsapp", "notifyEmail", "visibility", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Dokumen profil privat peserta dan pembina OSN."
+    },
+    "/leaderboard_public/{entryId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Peringkat kompetitif harian peserta OSN."
+    },
+    "/score_events/{eventId}": {
+      "schema": { "$ref": "#/entities/ScoreEvent" },
+      "description": "Riwayat skor latihan real-time milik masing-masing peserta."
+    },
+    "/bot_sessions/{messageId}": {
+      "schema": { "$ref": "#/entities/BotSessionMessage" },
+      "description": "Log interaksi WhatsApp Bot OSN milik peserta."
+    },
+    "/competitions/{competitionId}": {
+      "schema": { "$ref": "#/entities/CompetitionSchedule" },
+      "description": "Jadwal kompetisi OSN yang dipantau dan disinkronkan."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "OSN Bot & Command Center",
+  "description": "Bot WhatsApp Olimpiade OSN dengan AI penalaran tinggi, jadwal kompetisi, materi persiapan, pelaporan skor real-time, leaderboard harian, dan integrasi Google Workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

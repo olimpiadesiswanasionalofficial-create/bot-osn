@@ -1,0 +1,272 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'olimpiadesiswanasionalofficial@gmail.com'
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidBidang(val) {
+      return val in [
+        'Matematika', 'Informatika', 'Fisika', 'Kimia',
+        'Biologi', 'Astronomi', 'Ekonomi', 'Kebumian', 'Geografi'
+      ];
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'bidang',
+          'school', 'whatsappNumber', 'role', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'bidang',
+          'school', 'whatsappNumber', 'role', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && isValidBidang(data.bidang)
+        && data.school is string && data.school.size() >= 2 && data.school.size() <= 120
+        && data.whatsappNumber is string && data.whatsappNumber.size() >= 8 && data.whatsappNumber.size() <= 24
+        && data.role in ['participant', 'coach']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'displayName', 'school', 'bidang',
+          'dailyPoints', 'totalPoints', 'accuracyPct', 'streakDays',
+          'visibility', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'displayName', 'school', 'bidang',
+          'dailyPoints', 'totalPoints', 'accuracyPct', 'streakDays',
+          'visibility', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.school is string && data.school.size() >= 2 && data.school.size() <= 120
+        && isValidBidang(data.bidang)
+        && data.dailyPoints is int && data.dailyPoints >= 0 && data.dailyPoints <= 100000
+        && data.totalPoints is int && data.totalPoints >= 0 && data.totalPoints <= 1000000
+        && data.accuracyPct is int && data.accuracyPct >= 0 && data.accuracyPct <= 100
+        && data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 3650
+        && data.visibility == 'public'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScoreEvent(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'displayName', 'bidang', 'sessionTitle',
+          'scoreEarned', 'correctCount', 'totalCount', 'source', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'displayName', 'bidang', 'sessionTitle',
+          'scoreEarned', 'correctCount', 'totalCount', 'source', 'createdAt'
+        ])
+        && isValidId(data.ownerUid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && isValidBidang(data.bidang)
+        && data.sessionTitle is string && data.sessionTitle.size() >= 2 && data.sessionTitle.size() <= 160
+        && data.scoreEarned is int && data.scoreEarned >= 0 && data.scoreEarned <= 10000
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 500
+        && data.totalCount is int && data.totalCount >= 1 && data.totalCount <= 500
+        && data.correctCount <= data.totalCount
+        && data.source in ['whatsapp_bot', 'dashboard_quiz', 'google_forms', 'api_sync']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBotSession(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'sender', 'commandType', 'bidang', 'messageText', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'sender', 'commandType', 'bidang', 'messageText', 'createdAt'
+        ])
+        && isValidId(data.ownerUid)
+        && data.sender in ['user', 'bot']
+        && data.commandType is string && data.commandType.size() >= 1 && data.commandType.size() <= 40
+        && isValidBidang(data.bidang)
+        && data.messageText is string && data.messageText.size() >= 1 && data.messageText.size() <= 4000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCompetition(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'title', 'bidang', 'stage', 'eventDate',
+          'location', 'status', 'notifyWhatsapp', 'notifyEmail',
+          'visibility', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'title', 'bidang', 'stage', 'eventDate',
+          'location', 'status', 'notifyWhatsapp', 'notifyEmail',
+          'visibility', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && (isValidBidang(data.bidang) || data.bidang == 'Semua Bidang')
+        && data.stage in ['OSN-K', 'OSN-P', 'OSN-N', 'Pelatnas']
+        && data.eventDate is string && data.eventDate.size() >= 8 && data.eventDate.size() <= 40
+        && data.location is string && data.location.size() >= 2 && data.location.size() <= 120
+        && data.status in ['Terjadwal', 'Pendaftaran', 'Berlangsung', 'Selesai']
+        && data.notifyWhatsapp is bool
+        && data.notifyEmail is bool
+        && data.visibility == 'public'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Match Blocks ---
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isOwner(adminUid);
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow create: if isValidId(userId)
+        && isVerifiedUser()
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'bidang', 'school', 'whatsappNumber', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /leaderboard_public/{entryId} {
+      allow get: if isValidId(entryId) && isSignedIn() && existing().visibility == 'public';
+      allow list: if isSignedIn() && existing().visibility == 'public';
+      allow create: if isValidId(entryId)
+        && isVerifiedUser()
+        && isValidLeaderboardEntry(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(entryId)
+        && isVerifiedUser()
+        && isValidLeaderboardEntry(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'school', 'bidang', 'dailyPoints',
+              'totalPoints', 'accuracyPct', 'streakDays', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(entryId) && isAdmin();
+    }
+
+    match /score_events/{eventId} {
+      allow get: if isValidId(eventId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(eventId)
+        && isVerifiedUser()
+        && isValidScoreEvent(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(eventId) && isAdmin();
+    }
+
+    match /bot_sessions/{messageId} {
+      allow get: if isValidId(messageId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(messageId)
+        && isVerifiedUser()
+        && isValidBotSession(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(messageId) && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    match /competitions/{competitionId} {
+      allow get: if isValidId(competitionId) && isSignedIn() && existing().visibility == 'public';
+      allow list: if isSignedIn() && existing().visibility == 'public';
+      allow create: if isValidId(competitionId)
+        && isVerifiedUser()
+        && isValidCompetition(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(competitionId)
+        && isVerifiedUser()
+        && isValidCompetition(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && existing().status != 'Selesai'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'bidang', 'stage', 'eventDate', 'location',
+              'status', 'notifyWhatsapp', 'notifyEmail', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(competitionId) && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+  }
+}
