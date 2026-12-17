@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clearChatUnreadOptimistically,
   extractWaMessageDetails,
   isDisplayableWaJid,
   isPhantomContactOnlyChat,
   normalizeWaJid,
   normalizeWaTimestampMs,
+  resolveUnreadCountWithReadGuard,
   unwrapWaMessageContent,
 } from './wa-sync-utils';
 
@@ -141,4 +143,72 @@ test('isPhantomContactOnlyChat identifies address-book-only contacts while keepi
   );
 
   assert.equal(normalizeWaTimestampMs(1794980784), 1794980784000);
+});
+
+test('resolveUnreadCountWithReadGuard prevents stale sync from restoring unread badge while allowing genuinely newer messages', () => {
+  const markedReadAt = 1_795_000_000_000;
+
+  // Stale history/upsert with timestamp <= markedReadAt stays 0
+  assert.equal(
+    resolveUnreadCountWithReadGuard({
+      incomingUnread: 3,
+      existingUnread: 0,
+      lastMarkedReadAtMs: markedReadAt,
+      effectiveTimestampMs: markedReadAt - 5_000,
+    }),
+    0,
+  );
+
+  // Genuine newer incoming message (> markedReadAt) surfaces unread badge again
+  assert.equal(
+    resolveUnreadCountWithReadGuard({
+      incomingUnread: 1,
+      existingUnread: 0,
+      lastMarkedReadAtMs: markedReadAt,
+      effectiveTimestampMs: markedReadAt + 3_000,
+    }),
+    1,
+  );
+
+  // Explicit 0 from WhatsApp always clears unread
+  assert.equal(
+    resolveUnreadCountWithReadGuard({
+      incomingUnread: 0,
+      existingUnread: 4,
+      lastMarkedReadAtMs: 0,
+      effectiveTimestampMs: markedReadAt,
+    }),
+    0,
+  );
+});
+
+test('clearChatUnreadOptimistically immediately clears unreadCount only on the opened chat', () => {
+  const chats = [
+    {
+      jid: '6281111111111@s.whatsapp.net',
+      name: 'Wali A',
+      phoneNumber: '+6281111111111',
+      isGroup: false,
+      profilePicUrl: null,
+      lastMessage: 'Halo',
+      lastSender: 'user' as const,
+      lastTimestamp: 1000,
+      unreadCount: 2,
+    },
+    {
+      jid: '6282222222222@s.whatsapp.net',
+      name: 'Wali B',
+      phoneNumber: '+6282222222222',
+      isGroup: false,
+      profilePicUrl: null,
+      lastMessage: 'Info daftar',
+      lastSender: 'user' as const,
+      lastTimestamp: 2000,
+      unreadCount: 5,
+    },
+  ];
+
+  const updated = clearChatUnreadOptimistically(chats, '6282222222222@s.whatsapp.net');
+  assert.equal(updated[0].unreadCount, 2);
+  assert.equal(updated[1].unreadCount, 0);
 });

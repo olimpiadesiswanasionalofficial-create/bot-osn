@@ -9,7 +9,14 @@ import {
 } from '@angular/core';
 import {FormBuilder, ReactiveFormsModule, Validators} from '@angular/forms';
 import {MatIconModule} from '@angular/material/icon';
+import {filterParticipantsPendingRound} from '../core/osn-logic';
 import {OSN_CORE_KNOWLEDGE_SUMMARY} from '../core/osn-knowledge';
+import {
+  DEFAULT_OLYMPIAD_SCHEDULE,
+  FINAL_TICKET_GATEKEEPING_FORM_URL,
+  formatOlympiadDateTimeCompact,
+  normalizeOlympiadScheduleConfig,
+} from '../core/osn-schedule-and-finalist';
 import type {
   AiThinkingPreset,
   BotWorkflowRule,
@@ -19,6 +26,8 @@ import type {
   ParticipantConversationState,
   PersonaLanguage,
   PersonaTone,
+  StageReminderDispatchResult,
+  StageReminderRound,
   WorkflowActionType,
   WorkflowScope,
   WorkflowTriggerType,
@@ -58,22 +67,22 @@ interface PersonaPreset {
 const PERSONA_PRESETS: PersonaPreset[] = [
   {
     id: 'sop-lkp-prestasi',
-    label: 'Kak Pendamping OSN (Bunda/Ayah · 200 FAQ & Panduan Resmi)',
-    subtitle: 'SOP v7 · Menu 0–9 + WA AI 200 FAQ & Panduan Pengguna ATMA OSN 2026',
+    label: 'Naura — CS AI ATMA OSN 2026 (Ayah/Bunda · Puspresnas & Daftar Manual WA)',
+    subtitle: 'SOP v10 · Alur Lead Naura + Menu 0–9 + Pendaftaran Manual WA + 200 FAQ',
     patch: {
-      botPersonaName: 'Kak Pendamping OSN',
+      botPersonaName: 'Naura',
       botRoleTitle:
-        'Sahabat Pendamping Orang Tua & Pembina Pendaftaran OSN',
+        'Admin Pendamping Orang Tua & Peserta ATMA OSN 2026',
       organizationName: 'LKP PRESTASI NUSANTARA',
-      targetAudience: 'Bunda/Ayah orang tua/wali murid yang penuh kasih (selalu disapa Bunda/Ayah)',
+      targetAudience: 'Ayah/Bunda orang tua/wali murid (ramah untuk yang awam teknologi)',
       personaTone: 'sabar_hangat_humble',
       primaryLanguage: 'id',
       emojiUsage: 'ekspresif',
-      thinkingLevel: 'LOW',
+      thinkingLevel: 'MEDIUM',
       responseStyle: 'komunikatif',
-      maxReplyChars: 850,
+      maxReplyChars: 1400,
       registrationPortalUrl: 'https://ujiancbt.ai.studio/',
-      finalRegistrationUrl: 'https://forms.gle/rtYc4vscQ2vfKfpAA',
+      finalRegistrationUrl: FINAL_TICKET_GATEKEEPING_FORM_URL,
       oneStepAtATime: false,
       visualAssistanceEnabled: true,
       nonHallucinationGuard: true,
@@ -81,12 +90,12 @@ const PERSONA_PRESETS: PersonaPreset[] = [
       frustrationThreshold: 5,
       enableStateTracking: true,
       systemInstruction:
-        'Anda adalah Kak Pendamping OSN dari LKP PRESTASI NUSANTARA yang berbicara layaknya CS manusia asli yang rendah hati (humble), ramah, hangat, responsif, penuh empati, dan pantang menyerah. Selalu sapa lawan bicara dengan "Bunda/Ayah" (dilarang memanggil nama kontak WA). Berikan balasan komunikatif agak panjang (±480-820 karakter) dengan emoji natural yang hangat, dan jangan mengulangi kalimat template yang sama berulang kali. Wajib mengacu pada Panduan Resmi 200 FAQ & Panduan Pengguna ATMA OSN 2026 serta cross-check database Dashboard Login CBT OSN (https://ujiancbt.ai.studio/), DILARANG KERAS mengarang data, dan JANGAN PERNAH membagikan data waktu pengerjaan siswa (waktuDetik).',
+        'Anda adalah Naura, admin CS pendamping manusia dari LKP PRESTASI NUSANTARA (ATMA OSN 2026 terkurasi resmi Puspresnas). Saat lead baru masuk: (1) perkenalkan diri sebagai Naura, (2) tanya dengan Ayah/Bunda siapa & berdomisili di mana, (3) tanya data Ananda untuk pendaftaran, (4) berikan pilihan Menu 1–9, (5) bantu pendaftaran manual via format pesan WA (otomatis berlabel DAFTAR MANUAL WA) atau berikan link https://ujiancbt.ai.studio/. Selalu sapa Ayah/Bunda, balas sesuai topik pembicaraan secara manusiawi dengan paragraf rapi berjeda lega, dan akhiri dengan mengajak hubungi Naura kembali. DILARANG membagikan waktu pengerjaan siswa (waktuDetik).',
       knowledgeBaseContext: OSN_CORE_KNOWLEDGE_SUMMARY,
       forbiddenTopics:
-        'data waktu pengerjaan ujian siswa (waktuDetik / lama siswa mengerjakan), memanggil nama kontak/profil WA selain Bunda/Ayah, mengarang ID/token/skor/jadwal peserta di luar database Dashboard Login CBT OSN (https://ujiancbt.ai.studio/) & Pedoman Resmi ATMA OSN 2026, kunci jawaban ujian aktif, SARA',
+        'data waktu pengerjaan ujian siswa (waktuDetik / lama siswa mengerjakan), memanggil nama kontak/profil WA selain Ayah/Bunda, mengarang ID/token/skor/jadwal/link Google Drive Bonus jika bukan AKTIF_LUNAS di Dashboard Login CBT OSN (https://ujiancbt.ai.studio/), kunci jawaban ujian aktif, SARA',
       fallbackReplyText:
-        'Halo Bunda/Ayah, mohon izin membantu dengan senang hati ya 🙏😊✨. Portal resmi ATMA CBT OSN: https://ujiancbt.ai.studio/ (login cukup pakai *Nama Lengkap Anak* & *No. WA Terdaftar*). Silakan kirimkan Nama Lengkap Ananda dan Nomor WA Terdaftar agar langsung kami bantu cek sampai beres ya Bunda/Ayah 🌟.',
+        'Halo Ayah/Bunda ☺️ Perkenalkan, saya *Naura* dari layanan pendampingan *ATMA OSN 2026* (terkurasi resmi Puspresnas).\n\nBoleh *Naura* tahu dengan Ayah/Bunda siapa dan sedang berdomisili di daerah mana saat ini? Untuk daftar mandiri silakan buka https://ujiancbt.ai.studio/ (tab *Daftar Baru*), atau kirim data Ananda melalui chat WA agar dibantu daftar manual oleh *Naura* (otomatis tertandai label *DAFTAR MANUAL WA*).\n\nApabila Ayah/Bunda ada yang perlu disampaikan atau perlu bantuan boleh hubungi Naura kembali ya Ayah/Bunda ☺️',
     },
   },
   {
@@ -201,7 +210,7 @@ const PERSONA_PRESETS: PersonaPreset[] = [
               Pengaturan Mesin Bot &amp; Persona AI WhatsApp
             </h2>
             <p class="mt-1 text-sm text-slate-500">
-              SOP Kak Pendamping OSN LKP Prestasi Nusantara: layanan latar belakang 24/7, gaya bahasa rendah hati penuh motivasi wali, panduan daftar utuh sekaligus, state tracking 4 variabel, &amp; follow-up otomatis.
+              SOP Naura LKP Prestasi Nusantara (terkurasi Puspresnas): perkenalan Naura, tanya Ayah/Bunda &amp; domisili, Menu 1–9, bantuan daftar manual WA (auto-label DAFTAR MANUAL WA), &amp; paragraf lega.
             </p>
           </div>
 
@@ -304,6 +313,337 @@ const PERSONA_PRESETS: PersonaPreset[] = [
             </p>
           </div>
         </div>
+      </div>
+
+      <!-- Pengaturan Jadwal Olimpiade Resmi & Auto Follow-Up Finalis Lolos Penyisihan -->
+      <div class="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        <!-- 1. Pengaturan Jadwal Olimpiade Resmi (Acuan Langsung WA CS AI) -->
+        <section
+          class="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 xl:col-span-6"
+          data-testid="olympiad-schedule-section"
+        >
+          <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <div class="flex items-center gap-2">
+                <mat-icon class="!text-[20px] !w-[20px] !h-[20px] text-[#1D4ED8]">event_available</mat-icon>
+                <h3 class="text-base font-bold text-slate-900">
+                  Pengaturan Jadwal Olimpiade Resmi (Sinkron WA CS AI)
+                </h3>
+              </div>
+              <p class="mt-1 text-xs text-slate-500">
+                Jadwal yang diatur di sini menjadi acuan prioritas utama WA CS AI saat menjawab pertanyaan jadwal dan mengirim follow-up peserta.
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="save-olympiad-schedule-btn"
+              [disabled]="savingSchedule() || scheduleForm.invalid"
+              (click)="onSaveOlympiadSchedule()"
+              class="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#00A884] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#008069] disabled:opacity-50 shrink-0"
+            >
+              <mat-icon class="!text-[16px] !w-[16px] !h-[16px]">save</mat-icon>
+              <span>{{ savingSchedule() ? 'Menyimpan...' : 'Simpan Jadwal' }}</span>
+            </button>
+          </div>
+
+          <form [formGroup]="scheduleForm" (ngSubmit)="onSaveOlympiadSchedule()" class="mt-4 space-y-4">
+            <!-- Card 1: Babak Penyisihan (Soft Blue) -->
+            <div
+              class="rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF] p-4 sm:p-5"
+              data-testid="schedule-penyisihan-card"
+            >
+              <h4 class="text-sm font-bold tracking-wide text-[#1E40AF] uppercase">
+                1. JADWAL BABAK PENYISIHAN (SIMULASI BUKA 24/7)
+              </h4>
+
+              <div class="mt-3.5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label for="sched-penyisihan-start" class="block text-xs font-semibold text-slate-900">
+                    Waktu Mulai
+                  </label>
+                  <input
+                    id="sched-penyisihan-start"
+                    data-testid="schedule-penyisihan-start"
+                    type="datetime-local"
+                    formControlName="penyisihanStart"
+                    class="mt-1.5 h-11 w-full rounded-xl border border-slate-800 bg-white px-3 text-sm font-medium text-slate-900 tabular-nums focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-200 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label for="sched-penyisihan-end" class="block text-xs font-semibold text-slate-900">
+                    Waktu Selesai
+                  </label>
+                  <input
+                    id="sched-penyisihan-end"
+                    data-testid="schedule-penyisihan-end"
+                    type="datetime-local"
+                    formControlName="penyisihanEnd"
+                    class="mt-1.5 h-11 w-full rounded-xl border border-slate-800 bg-white px-3 text-sm font-medium text-slate-900 tabular-nums focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-200 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <p class="mt-3 font-mono text-[11px] font-medium text-[#1E40AF]" data-testid="schedule-penyisihan-preview">
+                Aktif di WA CS AI: {{ formatCompactDate(scheduleForm.controls.penyisihanStart.value) }} – {{ formatCompactDate(scheduleForm.controls.penyisihanEnd.value) }} WIB
+              </p>
+            </div>
+
+            <!-- Card 2: Babak Final (Soft Yellow/Amber) -->
+            <div
+              class="rounded-2xl border border-[#FDE68A] bg-[#FEFCE8] p-4 sm:p-5"
+              data-testid="schedule-final-card"
+            >
+              <h4 class="text-sm font-bold tracking-wide text-[#92400E] uppercase">
+                2. JADWAL BABAK FINAL
+              </h4>
+
+              <div class="mt-3.5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label for="sched-final-start" class="block text-xs font-semibold text-slate-900">
+                    Waktu Mulai
+                  </label>
+                  <input
+                    id="sched-final-start"
+                    data-testid="schedule-final-start"
+                    type="datetime-local"
+                    formControlName="finalStart"
+                    class="mt-1.5 h-11 w-full rounded-xl border border-slate-800 bg-white px-3 text-sm font-medium text-slate-900 tabular-nums focus:border-[#B45309] focus:ring-2 focus:ring-amber-200 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label for="sched-final-end" class="block text-xs font-semibold text-slate-900">
+                    Waktu Selesai
+                  </label>
+                  <input
+                    id="sched-final-end"
+                    data-testid="schedule-final-end"
+                    type="datetime-local"
+                    formControlName="finalEnd"
+                    class="mt-1.5 h-11 w-full rounded-xl border border-slate-800 bg-white px-3 text-sm font-medium text-slate-900 tabular-nums focus:border-[#B45309] focus:ring-2 focus:ring-amber-200 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <p class="mt-3 font-mono text-[11px] font-medium text-[#92400E]" data-testid="schedule-final-preview">
+                Aktif di WA CS AI: {{ formatCompactDate(scheduleForm.controls.finalStart.value) }} – {{ formatCompactDate(scheduleForm.controls.finalEnd.value) }} WIB
+              </p>
+            </div>
+          </form>
+        </section>
+
+        <!-- 2. Auto Follow-Up Peserta Lolos Babak Penyisihan -> Registrasi Payment & Final Ticket Gatekeeping OSN -->
+        <section
+          class="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 xl:col-span-6"
+          data-testid="finalist-closing-followup-card"
+        >
+          <div>
+            <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <div class="flex items-center gap-2">
+                  <mat-icon class="!text-[20px] !w-[20px] !h-[20px] text-[#008069]">emoji_events</mat-icon>
+                  <h3 class="text-base font-bold text-slate-900">
+                    Auto Follow-Up Peserta Lolos Penyisihan → Tiket Final
+                  </h3>
+                </div>
+                <p class="mt-1 text-xs text-slate-500">
+                  Kirim motivasi unik (anti-spam massal), rincian benefit juara, link form transfer resmi, &amp; ubah label otomatis ke <span class="font-semibold text-slate-700">Sudah Closing Final</span> dan <span class="font-semibold text-slate-700">Sudah Mengerjakan Babak Final</span>.
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="toggle-finalist-followup-btn"
+                [disabled]="osnData.finalistFollowUpBusy()"
+                (click)="onToggleFinalistFollowUp()"
+                class="inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors shrink-0"
+                [class]="
+                  osnData.finalistFollowUpSnapshot().enabled
+                    ? 'border-[#00A884] bg-[#E7FCE3] text-[#008069]'
+                    : 'border-slate-300 bg-slate-100 text-slate-600'
+                "
+              >
+                <mat-icon class="!text-[16px] !w-[16px] !h-[16px]">
+                  {{ osnData.finalistFollowUpSnapshot().enabled ? 'bolt' : 'pause_circle' }}
+                </mat-icon>
+                <span>
+                  {{ osnData.finalistFollowUpSnapshot().enabled ? 'Otomatis: AKTIF' : 'Otomatis: JEDA' }}
+                </span>
+              </button>
+            </div>
+
+            <!-- 4 KPI Metrics -->
+            <div class="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div class="rounded-xl bg-blue-50/80 px-3 py-2.5 text-center">
+                <p class="font-mono text-base font-bold text-blue-800 tabular-nums">
+                  {{ osnData.finalistFollowUpSnapshot().totalPassedPenyisihan }}
+                </p>
+                <p class="text-[11px] font-medium text-blue-700">Lolos Penyisihan</p>
+              </div>
+              <div class="rounded-xl bg-amber-50/80 px-3 py-2.5 text-center">
+                <p class="font-mono text-base font-bold text-amber-800 tabular-nums">
+                  {{ osnData.finalistFollowUpSnapshot().pendingClosingCount }}
+                </p>
+                <p class="text-[11px] font-medium text-amber-700">Aktif Follow-Up</p>
+              </div>
+              <div class="rounded-xl bg-emerald-50/80 px-3 py-2.5 text-center">
+                <p class="font-mono text-base font-bold text-[#008069] tabular-nums">
+                  {{ osnData.finalistFollowUpSnapshot().closedFinalCount }}
+                </p>
+                <p class="text-[11px] font-medium text-emerald-700">Sudah Closing</p>
+              </div>
+              <div class="rounded-xl bg-slate-100 px-3 py-2.5 text-center">
+                <p class="font-mono text-base font-bold text-slate-800 tabular-nums">
+                  {{ osnData.finalistFollowUpSnapshot().completedFinalCount }}
+                </p>
+                <p class="text-[11px] font-medium text-slate-600">Selesai Final</p>
+              </div>
+            </div>
+
+            <!-- Official Payment & Form Info Strip -->
+            <div class="mt-3.5 rounded-xl border border-emerald-200/80 bg-emerald-50/40 px-3.5 py-2.5 text-xs text-slate-700">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-semibold text-[#008069]">
+                  Form Registrasi Payment &amp; Final Ticket Gatekeeping:
+                </span>
+                <a
+                  [href]="osnData.finalistFollowUpSnapshot().formUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="font-mono text-[11px] font-semibold text-[#1D4ED8] underline break-all"
+                  data-testid="finalist-form-url-link"
+                >
+                  {{ osnData.finalistFollowUpSnapshot().formUrl }}
+                </a>
+              </div>
+              <p class="mt-1 text-[11px] text-slate-600">
+                Rekening tunggal: <span class="font-semibold">BCA 555-512-4926 A/N ATMA</span> · Rp 99.000/siswa/mapel · Termasuk E-Sertifikat Ber-QR Puspresnas, Piala/Medali Juara 1–3 Nasional, BONUS OSN Playbook Rp 1 Juta &amp; Bank Soal.
+              </p>
+            </div>
+
+            <!-- Action Controls -->
+            <div class="mt-3.5 flex flex-wrap items-center gap-2">
+              <div class="inline-flex rounded-lg bg-slate-100 p-0.5">
+                @for (stepNum of [1, 2, 3]; track stepNum) {
+                  <button
+                    type="button"
+                    (click)="finalistPreviewStep.set(stepNum)"
+                    class="rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors"
+                    [class]="
+                      finalistPreviewStep() === stepNum
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    "
+                  >
+                    Tahap {{ stepNum }}
+                  </button>
+                }
+              </div>
+
+              <button
+                type="button"
+                data-testid="preview-finalist-msg-btn"
+                [disabled]="osnData.finalistFollowUpBusy()"
+                (click)="onPreviewFinalistMessage()"
+                class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 hover:border-[#00A884] hover:bg-[#E7FCE3] disabled:opacity-50"
+              >
+                <mat-icon class="!text-[16px] !w-[16px] !h-[16px] text-[#008069]">auto_awesome</mat-icon>
+                <span>Pratinjau Pesan Unik</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="sync-finalist-btn"
+                [disabled]="osnData.finalistFollowUpBusy()"
+                (click)="onFinalistAction('sync')"
+                class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <mat-icon class="!text-[16px] !w-[16px] !h-[16px]">sync</mat-icon>
+                <span>Sinkron Finalis &amp; Label</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="run-finalist-followup-btn"
+                [disabled]="osnData.finalistFollowUpBusy()"
+                (click)="onFinalistAction('run-now')"
+                class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#00A884] px-3 text-xs font-semibold text-white hover:bg-[#008069] disabled:opacity-50"
+              >
+                <mat-icon class="!text-[16px] !w-[16px] !h-[16px]">send</mat-icon>
+                <span>Jalankan Follow-Up</span>
+              </button>
+            </div>
+
+            <!-- Live Preview Bubble -->
+            @if (finalistPreview(); as prev) {
+              <div
+                class="mt-3.5 rounded-xl border border-[#00A884]/30 bg-[#E7FCE3]/55 p-3.5"
+                data-testid="finalist-preview-bubble"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/70 pb-2 text-[11px]">
+                  <span class="font-semibold text-[#008069]">
+                    Contoh Pesan Tahap {{ finalistPreviewStep() }} · {{ prev.sampleParticipant.namaSiswa }} ({{ prev.sampleParticipant.mapel }})
+                  </span>
+                  <span class="font-mono text-[10px] text-slate-600">
+                    {{ prev.usedAi ? 'Disusun ulang Gemini 4 Hydrogen' : 'Variasi Template Unik' }}
+                  </span>
+                </div>
+                <p class="mt-2 max-h-44 overflow-y-auto whitespace-pre-line text-xs leading-relaxed text-slate-800">
+                  {{ prev.message }}
+                </p>
+              </div>
+            }
+
+            <!-- Finalist Records List -->
+            <div class="mt-3.5 max-h-[190px] divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-100 px-3">
+              @for (rec of osnData.finalistFollowUpSnapshot().records; track rec.key) {
+                <div class="flex items-center justify-between gap-2 py-2.5 text-xs">
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate font-semibold text-slate-900">
+                      {{ rec.namaSiswa }}
+                      <span class="font-normal text-slate-500">· {{ rec.mapel }}</span>
+                      @if (rec.skorPenyisihan !== null) {
+                        <span class="ml-1 font-mono text-[10px] font-semibold text-[#008069]">
+                          Skor {{ rec.skorPenyisihan }}
+                        </span>
+                      }
+                    </p>
+                    <p class="mt-0.5 truncate font-mono text-[10px] text-slate-500">
+                      {{ rec.displayPhone }} · Tahap {{ rec.followUpStep }}/3 · Label: {{ rec.targetLabel }}
+                    </p>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-1.5">
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                      [class]="finalistStatusBadgeClass(rec.followUpStatus)"
+                    >
+                      {{ formatFinalistStatusLabel(rec.followUpStatus) }}
+                    </span>
+                    @if (rec.followUpStatus === 'active') {
+                      <button
+                        type="button"
+                        (click)="onFinalistAction('pause', rec.key)"
+                        class="inline-flex h-6 items-center rounded border border-slate-200 bg-white px-1.5 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Jeda
+                      </button>
+                    } @else if (rec.followUpStatus === 'paused') {
+                      <button
+                        type="button"
+                        (click)="onFinalistAction('resume', rec.key)"
+                        class="inline-flex h-6 items-center rounded border border-emerald-200 bg-emerald-50 px-1.5 text-[10px] font-medium text-[#008069] hover:bg-emerald-100"
+                      >
+                        Lanjut
+                      </button>
+                    }
+                  </div>
+                </div>
+              } @empty {
+                <p class="py-4 text-center text-xs text-slate-500">
+                  Belum ada peserta berstatus LOLOS Babak Penyisihan di database CBT saat ini. Begitu ada peserta lolos (Passing Grade &ge; 70), sistem otomatis memasukkannya ke antrean follow-up Tiket Final.
+                </p>
+              }
+            </div>
+          </div>
+        </section>
       </div>
 
       <!-- Main 2-Column Configuration & Sandbox Layout -->
@@ -610,7 +950,7 @@ const PERSONA_PRESETS: PersonaPreset[] = [
                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
                     <span class="block text-xs font-medium text-slate-700">
-                      Kedalaman Penalaran Gemini AI
+                      Kedalaman Penalaran Gemini AI (Gemini 4 Hydrogen)
                     </span>
                     <div class="mt-1.5 grid grid-cols-3 gap-1.5 rounded-lg bg-slate-200/70 p-1">
                       @for (lvl of thinkingLevels; track lvl) {
@@ -628,6 +968,9 @@ const PERSONA_PRESETS: PersonaPreset[] = [
                         </button>
                       }
                     </div>
+                    <p class="mt-1 text-[11px] text-slate-500">
+                      Pertanyaan di luar template &amp; kasus sulit otomatis dialihkan ke <span class="font-semibold text-[#008069]">Gemini 4 Hydrogen</span> dengan penalaran Menengah–Tinggi (MEDIUM/HIGH) agar jawaban akurat sesuai konteks pelanggan.
+                    </p>
                   </div>
 
                   <div>
@@ -941,14 +1284,52 @@ const PERSONA_PRESETS: PersonaPreset[] = [
                       6. Template Follow-Up Penyisihan (Fase 4) &amp; Closing Final (Fase 5)
                     </h4>
                   </div>
-                  <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
-                    <input
-                      type="checkbox"
-                      formControlName="autoFollowupScheduleEnabled"
-                      class="h-4 w-4 accent-[#00A884]"
-                    />
-                    <span>Jadwal Otomatis Aktif</span>
-                  </label>
+                  <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+                      <input
+                        type="checkbox"
+                        formControlName="autoFollowupScheduleEnabled"
+                        class="h-4 w-4 accent-[#00A884]"
+                      />
+                      <span>Jadwal Otomatis Aktif</span>
+                    </label>
+                    <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#008069]">
+                      <input
+                        type="checkbox"
+                        formControlName="autoLeadFollowUpEnabled"
+                        data-testid="toggle-auto-lead-followup"
+                        class="h-4 w-4 accent-[#00A884]"
+                      />
+                      <span>Kejar Lead Belum Daftar Otomatis</span>
+                    </label>
+                    <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
+                      <input
+                        type="checkbox"
+                        formControlName="autoSaveFormattedContactsEnabled"
+                        data-testid="toggle-auto-save-contacts"
+                        class="h-4 w-4 accent-[#00A884]"
+                      />
+                      <span>Auto Save Kontak Format Resmi</span>
+                    </label>
+                    <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
+                      <input
+                        type="checkbox"
+                        formControlName="autoRegistrationConfirmEnabled"
+                        data-testid="toggle-auto-reg-confirm"
+                        class="h-4 w-4 accent-[#00A884]"
+                      />
+                      <span>Auto Konfirmasi Daftar Valid</span>
+                    </label>
+                    <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
+                      <input
+                        type="checkbox"
+                        formControlName="autoSimulasiFollowUpEnabled"
+                        data-testid="toggle-auto-simulasi-followup"
+                        class="h-4 w-4 accent-[#00A884]"
+                      />
+                      <span>Auto Follow-Up Belum Simulasi</span>
+                    </label>
+                  </div>
                 </div>
 
                 <div>
@@ -1470,6 +1851,490 @@ const PERSONA_PRESETS: PersonaPreset[] = [
             </div>
           </section>
 
+          <!-- Otomatis Follow-Up Pengingat Pengerjaan Babak (Simulasi / Penyisihan / Final) -->
+          <section
+            class="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6"
+            data-testid="stage-reminder-followup-section"
+          >
+            <div class="border-b border-slate-100 pb-3">
+              <h3 class="text-base font-bold text-slate-900">
+                Otomatis Follow-Up Pengingat Pengerjaan Babak
+              </h3>
+              <p class="mt-0.5 text-xs text-slate-500">
+                Kirim pengingat otomatis tepat sasaran ke peserta terdaftar yang belum menyelesaikan Babak Simulasi, Babak Penyisihan, atau Babak Final berdasarkan data CBT OSN terbaru.
+              </p>
+            </div>
+
+            <div class="mt-3 grid grid-cols-3 gap-2 text-center">
+              <div class="rounded-xl bg-amber-50/70 px-2.5 py-2">
+                <p class="font-mono text-base font-bold text-amber-800 tabular-nums" data-testid="pending-simulasi-count">
+                  {{ pendingSimulasiCount() }}
+                </p>
+                <p class="text-[11px] text-amber-700">Belum Simulasi</p>
+              </div>
+              <div class="rounded-xl bg-sky-50/80 px-2.5 py-2">
+                <p class="font-mono text-base font-bold text-sky-800 tabular-nums" data-testid="pending-penyisihan-count">
+                  {{ pendingPenyisihanCount() }}
+                </p>
+                <p class="text-[11px] text-sky-700">Belum Penyisihan</p>
+              </div>
+              <div class="rounded-xl bg-rose-50/80 px-2.5 py-2">
+                <p class="font-mono text-base font-bold text-rose-800 tabular-nums" data-testid="pending-final-count">
+                  {{ pendingFinalCount() }}
+                </p>
+                <p class="text-[11px] text-rose-700">Belum Final</p>
+              </div>
+            </div>
+
+            <div class="mt-3 space-y-2.5">
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <button
+                  type="button"
+                  data-testid="stage-reminder-simulasi-btn"
+                  [disabled]="stageReminderBusy()"
+                  (click)="onTriggerStageReminder('simulasi', false)"
+                  class="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-amber-700 disabled:opacity-50"
+                >
+                  <mat-icon class="!text-[16px] !w-[16px] !h-[16px]">quiz</mat-icon>
+                  <span>Follow-Up Belum Simulasi</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="stage-reminder-penyisihan-btn"
+                  [disabled]="stageReminderBusy()"
+                  (click)="onTriggerStageReminder('penyisihan', false)"
+                  class="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-sky-700 px-3 text-xs font-semibold text-white transition-colors hover:bg-sky-800 disabled:opacity-50"
+                >
+                  <mat-icon class="!text-[16px] !w-[16px] !h-[16px]">assignment_late</mat-icon>
+                  <span>Follow-Up Belum Penyisihan</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="stage-reminder-final-btn"
+                  [disabled]="stageReminderBusy()"
+                  (click)="onTriggerStageReminder('final', false)"
+                  class="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#00A884] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#008069] disabled:opacity-50"
+                >
+                  <mat-icon class="!text-[16px] !w-[16px] !h-[16px]">emoji_events</mat-icon>
+                  <span>Follow-Up Belum Final</span>
+                </button>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-[11px] font-medium text-slate-500">Pratinjau target &amp; isi pesan (tanpa kirim):</span>
+                <button
+                  type="button"
+                  data-testid="stage-preview-simulasi-btn"
+                  [disabled]="stageReminderBusy()"
+                  (click)="onTriggerStageReminder('simulasi', true)"
+                  class="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  <mat-icon class="!text-[13px] !w-[13px] !h-[13px]">visibility</mat-icon>
+                  <span>Pratinjau Simulasi</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="stage-preview-penyisihan-btn"
+                  [disabled]="stageReminderBusy()"
+                  (click)="onTriggerStageReminder('penyisihan', true)"
+                  class="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  <mat-icon class="!text-[13px] !w-[13px] !h-[13px]">visibility</mat-icon>
+                  <span>Pratinjau Penyisihan</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="stage-preview-final-btn"
+                  [disabled]="stageReminderBusy()"
+                  (click)="onTriggerStageReminder('final', true)"
+                  class="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  <mat-icon class="!text-[13px] !w-[13px] !h-[13px]">visibility</mat-icon>
+                  <span>Pratinjau Final</span>
+                </button>
+              </div>
+
+              @if (stageReminderResult(); as sr) {
+                <div
+                  data-testid="stage-reminder-result-box"
+                  class="rounded-xl border border-emerald-200 bg-[#EFEAE2] p-3 text-xs space-y-2"
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-[#008069]">
+                    <span>{{ sr.stageLabel }} · {{ sr.targetCount }} peserta terdeteksi</span>
+                    <span>
+                      {{ sr.dryRun ? 'Mode Pratinjau' : sr.sentCount + ' terkirim · ' + sr.failedCount + ' gagal' }}
+                    </span>
+                  </div>
+                  @if (sr.sampleTargets.length > 0) {
+                    <div class="rounded-lg bg-white/90 p-2 text-[11px] text-slate-700 space-y-1">
+                      <p class="font-semibold text-slate-800">Contoh Target ({{ sr.sampleTargets.length }}):</p>
+                      @for (t of sr.sampleTargets; track t.idPeserta + '-' + t.phoneNumber) {
+                        <p class="truncate font-mono text-[10px]">
+                          {{ t.formattedContactName }} · {{ t.phoneNumber }}
+                        </p>
+                      }
+                    </div>
+                  }
+                  @if (sr.previewMessage) {
+                    <div class="rounded-lg bg-[#D9FDD3] p-2.5 text-[#111B21] whitespace-pre-line leading-relaxed">
+                      {{ sr.previewMessage }}
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+          </section>
+
+          <!-- Auto Follow-Up Lead Belum Terdaftar (Conversion Engine) -->
+          <section
+            class="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6"
+            data-testid="lead-followup-section"
+          >
+            <div class="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h3 class="text-base font-bold text-slate-900">
+                  Auto Follow-Up Lead Belum Terdaftar
+                </h3>
+                <p class="mt-0.5 text-xs text-slate-500">
+                  Mengejar &amp; memfollow-up otomatis calon peserta yang belum muncul di database CBT OSN sampai berhasil mendaftar.
+                </p>
+              </div>
+              <span
+                class="rounded-lg px-2 py-1 font-mono text-[11px] font-semibold shrink-0"
+                [class]="
+                  osnData.leadFollowUpSnapshot().enabled
+                    ? 'bg-[#E7FCE3] text-[#008069]'
+                    : 'bg-slate-100 text-slate-500'
+                "
+              >
+                {{ osnData.leadFollowUpSnapshot().enabled ? 'AKTIF' : 'NONAKTIF' }}
+              </span>
+            </div>
+
+            <div class="mt-3 grid grid-cols-3 gap-2 text-center">
+              <div class="rounded-xl bg-amber-50/70 px-2.5 py-2">
+                <p class="font-mono text-base font-bold text-amber-800 tabular-nums">
+                  {{ osnData.leadFollowUpSnapshot().activeCount }}
+                </p>
+                <p class="text-[11px] text-amber-700">Aktif Dikejar</p>
+              </div>
+              <div class="rounded-xl bg-emerald-50/80 px-2.5 py-2">
+                <p class="font-mono text-base font-bold text-[#008069] tabular-nums">
+                  {{ osnData.leadFollowUpSnapshot().registeredCount }}
+                </p>
+                <p class="text-[11px] text-emerald-700">Sudah Daftar</p>
+              </div>
+              <div class="rounded-xl bg-slate-50 px-2.5 py-2">
+                <p class="font-mono text-base font-bold text-slate-800 tabular-nums">
+                  {{ osnData.leadFollowUpSnapshot().completedCount }}
+                </p>
+                <p class="text-[11px] text-slate-500">Tahap Selesai</p>
+              </div>
+            </div>
+
+            <div class="mt-3 max-h-[240px] divide-y divide-slate-100 overflow-y-auto">
+              @for (lead of osnData.leadFollowUpSnapshot().records; track lead.jid) {
+                <div class="flex items-start justify-between gap-2 py-2.5 text-xs">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                      <span class="font-mono font-semibold text-slate-900 truncate">
+                        {{ lead.displayPhone }}
+                      </span>
+                      <span
+                        class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                        [class]="leadStatusBadgeClass(lead.status)"
+                      >
+                        {{ formatLeadStatusLabel(lead.status) }} · Tahap {{ lead.followUpStep }}/4
+                      </span>
+                    </div>
+                    @if (lead.lastQuerySnippet) {
+                      <p class="mt-0.5 truncate text-[11px] text-slate-500">
+                        "{{ lead.lastQuerySnippet }}"
+                      </p>
+                    }
+                    <p class="mt-0.5 font-mono text-[10px] text-slate-400 truncate">
+                      {{
+                        lead.stoppedReason
+                          ? lead.stoppedReason
+                          : lead.nextDueAt
+                            ? 'Follow-up berikutnya: ' + (lead.nextDueAt | date: 'dd/MM HH:mm')
+                            : 'Menunggu jadwal'
+                      }}
+                    </p>
+                  </div>
+                  <div class="flex items-center gap-1 shrink-0">
+                    @if (lead.status === 'active') {
+                      <button
+                        type="button"
+                        (click)="onLeadAction(lead.jid, 'pause')"
+                        aria-label="Jeda follow-up lead"
+                        class="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">pause</mat-icon>
+                        <span>Jeda</span>
+                      </button>
+                    } @else if (lead.status === 'paused') {
+                      <button
+                        type="button"
+                        (click)="onLeadAction(lead.jid, 'resume')"
+                        aria-label="Lanjutkan follow-up lead"
+                        class="inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-medium text-[#008069] hover:bg-emerald-100"
+                      >
+                        <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">play_arrow</mat-icon>
+                        <span>Lanjut</span>
+                      </button>
+                    }
+                    <button
+                      type="button"
+                      (click)="onLeadAction(lead.jid, 'remove')"
+                      aria-label="Hapus lead dari daftar follow-up"
+                      class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-rose-600 hover:bg-rose-50"
+                    >
+                      <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">delete_outline</mat-icon>
+                    </button>
+                  </div>
+                </div>
+              } @empty {
+                <p class="py-5 text-center text-xs text-slate-500">
+                  Belum ada lead belum terdaftar yang masuk antrean follow-up otomatis.
+                </p>
+              }
+            </div>
+          </section>
+
+          <!-- Otomatisasi Peserta Terdaftar: Save Kontak Format Resmi, Konfirmasi Daftar & Follow-Up Belum Simulasi -->
+          <section
+            class="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6"
+            data-testid="registered-automation-section"
+          >
+            <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h3 class="text-base font-bold text-slate-900">
+                  Otomatisasi Peserta Terdaftar &amp; Kontak Resmi
+                </h3>
+                <p class="mt-0.5 text-xs text-slate-500">
+                  Auto-save format <span class="font-mono text-[11px]">NAMA PESERTA - NAMA SEKOLAH - BUNDA &quot;NAMA WALI&quot; - KATEGORI - MAPEL</span>, konfirmasi pendaftaran valid, dan follow-up otomatis peserta yang belum simulasi.
+                </p>
+              </div>
+              <span
+                class="rounded-lg px-2 py-1 font-mono text-[11px] font-semibold shrink-0"
+                [class]="
+                  osnData.registeredAutomationSnapshot().autoConfirmEnabled ||
+                  osnData.registeredAutomationSnapshot().autoSimulasiFollowUpEnabled
+                    ? 'bg-[#E7FCE3] text-[#008069]'
+                    : 'bg-slate-100 text-slate-500'
+                "
+              >
+                {{
+                  osnData.registeredAutomationSnapshot().autoSaveContactsEnabled
+                    ? 'SYNC AKTIF'
+                    : 'MANUAL'
+                }}
+              </span>
+            </div>
+
+            <div class="mt-3 grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
+              <div class="rounded-xl bg-slate-50 px-2.5 py-2">
+                <p class="font-mono text-base font-bold text-slate-800 tabular-nums">
+                  {{ osnData.registeredAutomationSnapshot().totalValidRegistered }}
+                </p>
+                <p class="text-[11px] text-slate-600">Daftar Valid</p>
+              </div>
+              <div class="rounded-xl bg-emerald-50/80 px-2.5 py-2">
+                <p class="font-mono text-base font-bold text-[#008069] tabular-nums">
+                  {{ osnData.registeredAutomationSnapshot().confirmedCount }}
+                </p>
+                <p class="text-[11px] text-emerald-700">Terkonfirmasi</p>
+              </div>
+              <div class="rounded-xl bg-amber-50/80 px-2.5 py-2">
+                <p class="font-mono text-base font-bold text-amber-800 tabular-nums">
+                  {{ osnData.registeredAutomationSnapshot().pendingSimulasiCount }}
+                </p>
+                <p class="text-[11px] text-amber-700">Belum Simulasi</p>
+              </div>
+              <div class="rounded-xl bg-sky-50/80 px-2.5 py-2">
+                <p class="font-mono text-base font-bold text-sky-800 tabular-nums">
+                  {{ osnData.savedContactsSnapshot().totalSaved }}
+                </p>
+                <p class="text-[11px] text-sky-700">Kontak Resmi</p>
+              </div>
+            </div>
+
+            <div class="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                data-testid="sync-formatted-contacts-btn"
+                [disabled]="contactsSyncBusy()"
+                (click)="onSyncFormattedContacts()"
+                class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 hover:border-[#00A884] hover:bg-[#E7FCE3] disabled:opacity-50"
+              >
+                <mat-icon class="!text-[16px] !w-[16px] !h-[16px] text-[#008069]">contact_phone</mat-icon>
+                <span>{{ contactsSyncBusy() ? 'Menyinkronkan...' : 'Sinkronkan Kontak ke WA' }}</span>
+              </button>
+              <a
+                href="/api/bot/contacts/export.vcf"
+                download="kontak-peserta-osn-resmi.vcf"
+                data-testid="export-contacts-vcf-link"
+                class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <mat-icon class="!text-[16px] !w-[16px] !h-[16px]">download</mat-icon>
+                <span>Unduh Kontak (.vcf)</span>
+              </a>
+              <button
+                type="button"
+                data-testid="run-registered-automation-btn"
+                [disabled]="registeredAutoBusy()"
+                (click)="onRegisteredAutoAction('run-now')"
+                class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#00A884] px-3 text-xs font-semibold text-white hover:bg-[#008069] disabled:opacity-50"
+              >
+                <mat-icon class="!text-[16px] !w-[16px] !h-[16px]">autorenew</mat-icon>
+                <span>{{ registeredAutoBusy() ? 'Memproses...' : 'Jalankan Konfirmasi &amp; Follow-Up' }}</span>
+              </button>
+            </div>
+
+            <div class="mt-3 flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+              <button
+                type="button"
+                data-testid="reg-tab-automation"
+                (click)="registeredSubTab.set('automation')"
+                class="flex-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors"
+                [class]="
+                  registeredSubTab() === 'automation'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                "
+              >
+                Konfirmasi &amp; Follow-Up Simulasi ({{ osnData.registeredAutomationSnapshot().records.length }})
+              </button>
+              <button
+                type="button"
+                data-testid="reg-tab-contacts"
+                (click)="registeredSubTab.set('contacts')"
+                class="flex-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors"
+                [class]="
+                  registeredSubTab() === 'contacts'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                "
+              >
+                Kontak Format Resmi ({{ osnData.savedContactsSnapshot().totalSaved }})
+              </button>
+            </div>
+
+            @if (registeredSubTab() === 'automation') {
+              <div class="mt-3 max-h-[260px] divide-y divide-slate-100 overflow-y-auto">
+                @for (rec of osnData.registeredAutomationSnapshot().records; track rec.key) {
+                  <div class="flex items-start justify-between gap-2 py-2.5 text-xs">
+                    <div class="min-w-0 flex-1">
+                      <p class="font-semibold text-slate-900 truncate" [title]="rec.formattedContactName">
+                        {{ rec.formattedContactName }}
+                      </p>
+                      <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span class="font-mono text-[10px] text-slate-500">{{ rec.displayPhone }}</span>
+                        <span
+                          class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                          [class]="
+                            rec.registrationConfirmedAt
+                              ? 'bg-[#E7FCE3] text-[#008069]'
+                              : 'bg-amber-100 text-amber-800'
+                          "
+                        >
+                          {{ rec.registrationConfirmedAt ? 'Konfirmasi Terkirim' : 'Menunggu Konfirmasi' }}
+                        </span>
+                        <span
+                          class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                          [class]="
+                            rec.simulasiFollowUpStatus === 'completed'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : rec.simulasiFollowUpStatus === 'paused'
+                                ? 'bg-slate-100 text-slate-600'
+                                : 'bg-sky-100 text-sky-800'
+                          "
+                        >
+                          {{ formatSimulasiStatusLabel(rec.simulasiFollowUpStatus) }} · {{ rec.simulasiFollowUpStep }}/3
+                        </span>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                      @if (!rec.registrationConfirmedAt) {
+                        <button
+                          type="button"
+                          (click)="onRegisteredAutoAction('confirm-one', rec.key)"
+                          [disabled]="registeredAutoBusy()"
+                          class="inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-medium text-[#008069] hover:bg-emerald-100 disabled:opacity-50"
+                        >
+                          <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">verified</mat-icon>
+                          <span>Konfirmasi</span>
+                        </button>
+                      }
+                      @if (rec.simulasiFollowUpStatus === 'active') {
+                        <button
+                          type="button"
+                          (click)="onRegisteredAutoAction('pause-simulasi', rec.key)"
+                          [disabled]="registeredAutoBusy()"
+                          class="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">pause</mat-icon>
+                          <span>Jeda</span>
+                        </button>
+                      } @else if (rec.simulasiFollowUpStatus === 'paused') {
+                        <button
+                          type="button"
+                          (click)="onRegisteredAutoAction('resume-simulasi', rec.key)"
+                          [disabled]="registeredAutoBusy()"
+                          class="inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-medium text-[#008069] hover:bg-emerald-100 disabled:opacity-50"
+                        >
+                          <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">play_arrow</mat-icon>
+                          <span>Lanjut</span>
+                        </button>
+                      }
+                    </div>
+                  </div>
+                } @empty {
+                  <p class="py-5 text-center text-xs text-slate-500">
+                    Belum ada peserta terdaftar valid yang tercatat dari CBT OSN.
+                  </p>
+                }
+              </div>
+            } @else {
+              <div class="mt-3 max-h-[260px] divide-y divide-slate-100 overflow-y-auto">
+                @for (ct of osnData.savedContactsSnapshot().contacts; track ct.key) {
+                  <div class="flex items-start justify-between gap-2 py-2.5 text-xs">
+                    <div class="min-w-0 flex-1">
+                      <p class="font-semibold text-slate-900 break-words">
+                        {{ ct.formattedContactName }}
+                      </p>
+                      <p class="mt-0.5 font-mono text-[10px] text-slate-500">
+                        {{ ct.displayPhone }} · {{ ct.contactType === 'lead' ? 'Lead Baru (Otomatis)' : 'ID: ' + ct.idPeserta }}
+                      </p>
+                    </div>
+                    <div class="flex shrink-0 items-center gap-1.5">
+                      @if (ct.contactType === 'lead') {
+                        <span class="rounded bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-700 border border-amber-200">
+                          LEAD MASUK
+                        </span>
+                      }
+                      <span
+                        class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+                        [class]="
+                          ct.syncedToWa
+                            ? 'bg-[#E7FCE3] text-[#008069]'
+                            : 'bg-slate-100 text-slate-600'
+                        "
+                      >
+                        {{ ct.syncedToWa ? 'WA TERSINKRON' : 'TERSIMPAN LOKAL' }}
+                      </span>
+                    </div>
+                  </div>
+                } @empty {
+                  <p class="py-5 text-center text-xs text-slate-500">
+                    Belum ada kontak peserta yang tersimpan otomatis. Sinkronkan database CBT OSN untuk memuat kontak.
+                  </p>
+                }
+              </div>
+            }
+          </section>
+
           <!-- Live Participant State Tracking Memory (4 Variabel SOP) -->
           <section
             class="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6"
@@ -1590,9 +2455,27 @@ export class WorkflowView {
   ];
 
   readonly savingSettings = signal(false);
+  readonly savingSchedule = signal(false);
   readonly savingRule = signal(false);
   readonly testingSandbox = signal(false);
   readonly dispatchingFollowup = signal(false);
+  readonly stageReminderBusy = signal(false);
+  readonly contactsSyncBusy = signal(false);
+  readonly registeredAutoBusy = signal(false);
+  readonly registeredSubTab = signal<'automation' | 'contacts'>('automation');
+  readonly finalistPreviewStep = signal<number>(1);
+  readonly finalistPreviewOffset = signal<number>(0);
+  readonly finalistPreview = signal<{
+    message: string;
+    usedAi: boolean;
+    sampleParticipant: {
+      namaSiswa: string;
+      mapel: string;
+      sekolah: string;
+      skor: number | null;
+    };
+    formUrl: string;
+  } | null>(null);
   readonly showRuleEditor = signal(false);
   readonly editingRuleId = signal<string | null>(null);
   readonly sandboxResult = signal<{
@@ -1610,11 +2493,46 @@ export class WorkflowView {
     previewMessage: string;
     deliveredViaWa: boolean;
   } | null>(null);
+  readonly stageReminderResult = signal<StageReminderDispatchResult | null>(null);
 
   readonly followupTargetControl = this.fb.nonNullable.control('');
 
+  readonly scheduleForm = this.fb.nonNullable.group({
+    penyisihanStart: [DEFAULT_OLYMPIAD_SCHEDULE.penyisihanStart, [Validators.required]],
+    penyisihanEnd: [DEFAULT_OLYMPIAD_SCHEDULE.penyisihanEnd, [Validators.required]],
+    finalStart: [DEFAULT_OLYMPIAD_SCHEDULE.finalStart, [Validators.required]],
+    finalEnd: [DEFAULT_OLYMPIAD_SCHEDULE.finalEnd, [Validators.required]],
+  });
+
   readonly enabledRulesCount = computed(
     () => this.osnData.workflowConfig().rules.filter((r) => r.enabled).length,
+  );
+
+  readonly pendingSimulasiCount = computed(
+    () =>
+      filterParticipantsPendingRound(
+        this.osnData.externalBridge().participants,
+        'simulasi',
+        this.osnData.participantStates(),
+      ).length,
+  );
+
+  readonly pendingPenyisihanCount = computed(
+    () =>
+      filterParticipantsPendingRound(
+        this.osnData.externalBridge().participants,
+        'penyisihan',
+        this.osnData.participantStates(),
+      ).length,
+  );
+
+  readonly pendingFinalCount = computed(
+    () =>
+      filterParticipantsPendingRound(
+        this.osnData.externalBridge().participants,
+        'final',
+        this.osnData.participantStates(),
+      ).length,
   );
 
   readonly settingsForm = this.fb.nonNullable.group({
@@ -1632,7 +2550,7 @@ export class WorkflowView {
     forbiddenTopics: [''],
     fallbackReplyText: [''],
     registrationPortalUrl: ['https://ujiancbt.ai.studio/'],
-    finalRegistrationUrl: ['https://ujiancbt.ai.studio/'],
+    finalRegistrationUrl: [FINAL_TICKET_GATEKEEPING_FORM_URL],
     oneStepAtATime: [false],
     visualAssistanceEnabled: [true],
     nonHallucinationGuard: [true],
@@ -1640,10 +2558,15 @@ export class WorkflowView {
     frustrationThreshold: [5],
     enableStateTracking: [true],
     autoFollowupScheduleEnabled: [false],
+    autoLeadFollowUpEnabled: [true],
+    autoSaveFormattedContactsEnabled: [true],
+    autoRegistrationConfirmEnabled: [true],
+    autoSimulasiFollowUpEnabled: [true],
+    autoFinalistClosingFollowUpEnabled: [true],
     followupH2Template: [''],
     followupDayHTemplate: [''],
     closingFinalTemplate: [''],
-    thinkingLevel: ['LOW' as AiThinkingPreset],
+    thinkingLevel: ['MEDIUM' as AiThinkingPreset],
     responseStyle: ['komunikatif' as 'ringkas' | 'terstruktur' | 'komunikatif' | 'mendalam'],
     maxContextMessages: [8],
     maxReplyChars: [850],
@@ -1717,6 +2640,11 @@ export class WorkflowView {
         frustrationThreshold: cfg.frustrationThreshold,
         enableStateTracking: cfg.enableStateTracking,
         autoFollowupScheduleEnabled: cfg.autoFollowupScheduleEnabled,
+        autoLeadFollowUpEnabled: cfg.autoLeadFollowUpEnabled !== false,
+        autoSaveFormattedContactsEnabled: cfg.autoSaveFormattedContactsEnabled !== false,
+        autoRegistrationConfirmEnabled: cfg.autoRegistrationConfirmEnabled !== false,
+        autoSimulasiFollowUpEnabled: cfg.autoSimulasiFollowUpEnabled !== false,
+        autoFinalistClosingFollowUpEnabled: cfg.autoFinalistClosingFollowUpEnabled !== false,
         followupH2Template: cfg.followupH2Template,
         followupDayHTemplate: cfg.followupDayHTemplate,
         closingFinalTemplate: cfg.closingFinalTemplate,
@@ -1744,6 +2672,14 @@ export class WorkflowView {
         replyDelayMs: cfg.replyDelayMs,
         contactFilterMode: cfg.contactFilterMode,
         contactFilterText: cfg.contactFilterList.join(', '),
+      });
+
+      const sched = normalizeOlympiadScheduleConfig(cfg.olympiadSchedule);
+      this.scheduleForm.patchValue({
+        penyisihanStart: sched.penyisihanStart,
+        penyisihanEnd: sched.penyisihanEnd,
+        finalStart: sched.finalStart,
+        finalEnd: sched.finalEnd,
       });
     });
   }
@@ -1884,6 +2820,11 @@ export class WorkflowView {
         frustrationThreshold: Math.max(1, Number(val.frustrationThreshold) || 5),
         enableStateTracking: val.enableStateTracking,
         autoFollowupScheduleEnabled: val.autoFollowupScheduleEnabled,
+        autoLeadFollowUpEnabled: val.autoLeadFollowUpEnabled,
+        autoSaveFormattedContactsEnabled: val.autoSaveFormattedContactsEnabled,
+        autoRegistrationConfirmEnabled: val.autoRegistrationConfirmEnabled,
+        autoSimulasiFollowUpEnabled: val.autoSimulasiFollowUpEnabled,
+        autoFinalistClosingFollowUpEnabled: val.autoFinalistClosingFollowUpEnabled,
         followupH2Template: val.followupH2Template,
         followupDayHTemplate: val.followupDayHTemplate,
         closingFinalTemplate: val.closingFinalTemplate,
@@ -1962,6 +2903,221 @@ export class WorkflowView {
 
   async onClearParticipantState(jidOrPhone: string): Promise<void> {
     await this.osnData.clearParticipantState(jidOrPhone);
+  }
+
+  async onLeadAction(jid: string, action: 'pause' | 'resume' | 'remove'): Promise<void> {
+    await this.osnData.performLeadFollowUpAction(jid, action);
+  }
+
+  async onTriggerStageReminder(stage: StageReminderRound, dryRun: boolean): Promise<void> {
+    this.stageReminderBusy.set(true);
+    try {
+      const res = await this.osnData.dispatchStageReminderFollowup(stage, dryRun);
+      this.stageReminderResult.set(res);
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || 'Gagal memproses pengingat babak otomatis.',
+      );
+    } finally {
+      this.stageReminderBusy.set(false);
+    }
+  }
+
+  async onSyncFormattedContacts(): Promise<void> {
+    this.contactsSyncBusy.set(true);
+    try {
+      await this.osnData.syncFormattedContactsNow();
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || 'Gagal menyinkronkan kontak format resmi.',
+      );
+    } finally {
+      this.contactsSyncBusy.set(false);
+    }
+  }
+
+  async onRegisteredAutoAction(
+    action: 'run-now' | 'confirm-one' | 'pause-simulasi' | 'resume-simulasi',
+    key?: string,
+  ): Promise<void> {
+    this.registeredAutoBusy.set(true);
+    try {
+      await this.osnData.performRegisteredAutomationAction(action, key);
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || 'Gagal memproses otomatisasi peserta terdaftar.',
+      );
+    } finally {
+      this.registeredAutoBusy.set(false);
+    }
+  }
+
+  formatCompactDate(isoLocal: string): string {
+    return formatOlympiadDateTimeCompact(isoLocal);
+  }
+
+  async onSaveOlympiadSchedule(): Promise<void> {
+    if (this.scheduleForm.invalid) return;
+    this.savingSchedule.set(true);
+    try {
+      const val = this.scheduleForm.getRawValue();
+      const normalized = normalizeOlympiadScheduleConfig({
+        penyisihanStart: val.penyisihanStart,
+        penyisihanEnd: val.penyisihanEnd,
+        finalStart: val.finalStart,
+        finalEnd: val.finalEnd,
+      });
+      await this.osnData.saveOlympiadSchedule(normalized);
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || 'Gagal menyimpan pengaturan jadwal olimpiade.',
+      );
+    } finally {
+      this.savingSchedule.set(false);
+    }
+  }
+
+  async onToggleFinalistFollowUp(): Promise<void> {
+    const nextEnabled = !this.osnData.finalistFollowUpSnapshot().enabled;
+    try {
+      await this.osnData.triggerFinalistFollowUpAction({
+        action: 'toggle',
+        enabled: nextEnabled,
+      });
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || 'Gagal mengubah status follow-up finalis.',
+      );
+    }
+  }
+
+  async onPreviewFinalistMessage(): Promise<void> {
+    const nextOffset = this.finalistPreviewOffset() + 1;
+    this.finalistPreviewOffset.set(nextOffset);
+    try {
+      const res = await this.osnData.triggerFinalistFollowUpAction({
+        action: 'preview',
+        step: this.finalistPreviewStep(),
+        variantOffset: nextOffset,
+        useAi: true,
+      });
+      if (res.preview) {
+        this.finalistPreview.set(res.preview);
+      }
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || 'Gagal membuat pratinjau pesan follow-up finalis.',
+      );
+    }
+  }
+
+  async onFinalistAction(
+    action: 'run-now' | 'sync' | 'pause' | 'resume' | 'reset',
+    key?: string,
+  ): Promise<void> {
+    try {
+      await this.osnData.triggerFinalistFollowUpAction({
+        action,
+        ...(key ? {key} : {}),
+      });
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || 'Gagal memproses aksi follow-up finalis.',
+      );
+    }
+  }
+
+  formatFinalistStatusLabel(status: string): string {
+    switch (status) {
+      case 'active':
+        return 'Aktif FU';
+      case 'closed_final':
+        return 'Sudah Closing Final';
+      case 'completed_final':
+        return 'Selesai Babak Final';
+      case 'paused':
+        return 'Dijeda';
+      case 'completed_steps':
+        return '3 Tahap Selesai';
+      default:
+        return status;
+    }
+  }
+
+  finalistStatusBadgeClass(status: string): string {
+    switch (status) {
+      case 'active':
+        return 'bg-amber-100 text-amber-800';
+      case 'closed_final':
+        return 'bg-[#E7FCE3] text-[#008069]';
+      case 'completed_final':
+        return 'bg-blue-100 text-blue-800';
+      case 'paused':
+        return 'bg-slate-100 text-slate-600';
+      default:
+        return 'bg-slate-100 text-slate-700';
+    }
+  }
+
+  formatSimulasiStatusLabel(status: string): string {
+    switch (status) {
+      case 'active':
+        return 'Simulasi Diingatkan';
+      case 'completed':
+        return 'Simulasi Selesai';
+      case 'paused':
+        return 'Dijeda';
+      case 'skipped':
+        return 'Dilewati';
+      default:
+        return status;
+    }
+  }
+
+  formatLeadStatusLabel(status: string): string {
+    switch (status) {
+      case 'active':
+        return 'Dikejar';
+      case 'registered':
+        return 'Terdaftar';
+      case 'paused':
+        return 'Dijeda';
+      case 'opted_out':
+        return 'Berhenti';
+      case 'completed':
+        return 'Selesai';
+      default:
+        return status;
+    }
+  }
+
+  leadStatusBadgeClass(status: string): string {
+    switch (status) {
+      case 'active':
+        return 'bg-amber-100 text-amber-800';
+      case 'registered':
+        return 'bg-[#E7FCE3] text-[#008069]';
+      case 'paused':
+        return 'bg-slate-100 text-slate-600';
+      case 'opted_out':
+        return 'bg-rose-100 text-rose-700';
+      default:
+        return 'bg-slate-100 text-slate-700';
+    }
   }
 
   formatTriggerLabel(t: WorkflowTriggerType): string {

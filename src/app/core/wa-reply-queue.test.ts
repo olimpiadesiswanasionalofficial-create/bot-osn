@@ -125,3 +125,48 @@ test('WhatsAppReplyQueue retries transient AI errors and succeeds without failin
   assert.equal(queue.getStats().retried, 2);
   assert.equal(queue.getStats().failed, 0);
 });
+
+test('WhatsAppReplyQueue honors custom dynamic computeSendGapMs hook with sendIndex and previousGapMs', async () => {
+  const observedCalls: { sendIndex: number; previousGapMs: number | null }[] = [];
+  const plannedGaps = [24, 38, 19, 32];
+  const sentAt: number[] = [];
+
+  const queue = new WhatsAppReplyQueue({
+    maxConcurrentWorkers: 4,
+    computeSendGapMs: (ctx) => {
+      observedCalls.push({ sendIndex: ctx.sendIndex, previousGapMs: ctx.previousGapMs });
+      return plannedGaps[ctx.sendIndex % plannedGaps.length] ?? 25;
+    },
+  });
+
+  const jobs = Array.from({ length: 4 }, (_, idx) =>
+    queue.enqueue<number>({
+      jid: `628190000000${idx}@s.whatsapp.net`,
+      process: async () => idx + 1,
+      dispatch: async () => {
+        sentAt.push(Date.now());
+      },
+    }),
+  );
+
+  const results = await Promise.all(jobs);
+  assert.equal(results.every((r) => r.ok), true);
+  assert.equal(observedCalls.length, 4);
+  assert.deepEqual(observedCalls, [
+    { sendIndex: 0, previousGapMs: null },
+    { sendIndex: 1, previousGapMs: 24 },
+    { sendIndex: 2, previousGapMs: 38 },
+    { sendIndex: 3, previousGapMs: 19 },
+  ]);
+
+  // Gaps after the first send should respect the dynamically computed durations
+  for (let i = 1; i < sentAt.length; i++) {
+    const elapsed = sentAt[i] - sentAt[i - 1];
+    const expectedMin = plannedGaps[i] - 6; // small timer tolerance
+    assert.ok(
+      elapsed >= expectedMin,
+      `Expected dynamic gap >= ${expectedMin}ms at index ${i}, got ${elapsed}ms`,
+    );
+  }
+});
+

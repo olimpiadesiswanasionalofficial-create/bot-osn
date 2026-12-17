@@ -9,6 +9,9 @@
 /tmp
 /out-tsc
 /bazel-out
+/.wa-session/
+/.aistudio/
+/.playwright-cli/
 
 # Node
 node_modules/

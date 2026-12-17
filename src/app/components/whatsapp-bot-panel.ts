@@ -19,6 +19,8 @@ import {
 import {
   OSN_BIDANG_LIST,
   type BotMessageItem,
+  type ChatAttentionFlag,
+  type ChatFlagColor,
   type OsnBidang,
   type RealWaMessageItem,
   type WaChannelItem,
@@ -58,6 +60,139 @@ import {ConfirmDialog} from './confirm-dialog';
         <!-- Floating WhatsApp Web Pairing Paper Card -->
         <main class="mx-auto -mt-[126px] max-w-[960px] px-4 sm:px-6">
           <div class="rounded-lg bg-white p-6 shadow-[0_17px_50px_0_rgba(11,20,26,0.19),0_12px_15px_0_rgba(11,20,26,0.24)] sm:p-12">
+            <!-- Multi-Akun WhatsApp Switcher Bar (selalu terlihat meski sedang scan QR akun baru) -->
+            <div
+              data-testid="qr-multi-session-bar"
+              class="-mx-6 -mt-6 mb-6 rounded-t-lg border-b border-[#E9EDEF] bg-[#F8FAFC] px-6 py-3.5 sm:-mx-12 sm:-mt-12 sm:mb-8 sm:px-12"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 text-xs font-semibold text-[#111B21]">
+                  <mat-icon class="!text-[17px] !w-[17px] !h-[17px] text-[#008069]">
+                    manage_accounts
+                  </mat-icon>
+                  <span>
+                    Multi-Sesi Akun WhatsApp ({{ osnData.waSessionsSnapshot().connectedCount }}/{{
+                      osnData.waSessionsSnapshot().sessions.length || 1
+                    }} terhubung)
+                  </span>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="logout-all-wa-sessions-btn"
+                    (click)="requestLogoutAllSessions()"
+                    [disabled]="osnData.waSessionSwitching() || osnData.qrRefreshing()"
+                    title="Logout dan hapus seluruh kredensial sesi WhatsApp yang tersimpan"
+                    class="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <mat-icon class="!text-[15px] !w-[15px] !h-[15px]">delete_sweep</mat-icon>
+                    <span>Logout &amp; Hapus Semua Sesi</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="qr-add-account-btn"
+                    (click)="toggleAddAccountForm()"
+                    [disabled]="osnData.waSessionSwitching() || osnData.waSessionsSnapshot().sessions.length >= maxWaSessions"
+                    class="inline-flex h-8 items-center gap-1 rounded-lg bg-[#00A884] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#008069] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <mat-icon class="!text-[15px] !w-[15px] !h-[15px]">person_add</mat-icon>
+                    <span>{{ showAddAccountForm() ? 'Tutup Form' : '+ Login Akun Baru' }}</span>
+                  </button>
+                </div>
+              </div>
+
+              @if (osnData.waSessionsSnapshot().sessions.length > 0) {
+                <div class="mt-2.5 flex flex-wrap items-center gap-2">
+                  @for (acc of osnData.waSessionsSnapshot().sessions; track acc.id) {
+                    <div
+                      class="inline-flex items-center rounded-lg border text-xs transition-colors"
+                      [class]="
+                        acc.id === osnData.waSessionsSnapshot().activeSessionId
+                          ? 'border-[#00A884] bg-[#E7FCE3] text-[#008069]'
+                          : 'border-[#D1D7DB] bg-white text-[#3B4A54]'
+                      "
+                    >
+                      <button
+                        type="button"
+                        [attr.data-testid]="'qr-session-pill-' + acc.id"
+                        (click)="onSwitchSession(acc.id)"
+                        [disabled]="osnData.waSessionSwitching()"
+                        class="inline-flex items-center gap-1.5 px-2.5 py-1.5 font-medium hover:opacity-90 disabled:opacity-60"
+                      >
+                        <span
+                          class="h-2 w-2 shrink-0 rounded-full"
+                          [class]="
+                            acc.status === 'connected'
+                              ? 'bg-[#25D366]'
+                              : acc.status === 'error'
+                                ? 'bg-rose-500'
+                                : 'bg-amber-400'
+                          "
+                        ></span>
+                        <span class="max-w-[140px] truncate font-semibold">{{ acc.label }}</span>
+                        @if (acc.pairedPhone) {
+                          <span class="font-mono text-[10px] opacity-80">({{ acc.pairedPhone }})</span>
+                        } @else if (acc.status === 'connected') {
+                          <span class="text-[10px] font-semibold">Terhubung</span>
+                        }
+                        @if (acc.unreadTotal > 0) {
+                          <span class="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#25D366] px-1 font-mono text-[10px] font-bold text-white">
+                            {{ acc.unreadTotal }}
+                          </span>
+                        }
+                      </button>
+                      @if (!acc.isDefault) {
+                        <button
+                          type="button"
+                          [attr.data-testid]="'qr-remove-session-' + acc.id"
+                          (click)="requestRemoveSession(acc.id, acc.label)"
+                          [attr.aria-label]="'Hapus sesi ' + acc.label"
+                          title="Hapus Sesi Akun"
+                          class="inline-flex h-7 w-7 items-center justify-center border-l border-current/15 text-[#667781] hover:text-rose-600"
+                        >
+                          <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">close</mat-icon>
+                        </button>
+                      }
+                    </div>
+                  }
+                </div>
+              }
+
+              @if (showAddAccountForm()) {
+                <form
+                  [formGroup]="addAccountForm"
+                  (ngSubmit)="onCreateNewAccount()"
+                  class="mt-3 flex flex-wrap items-center gap-2 border-t border-[#E9EDEF] pt-3"
+                >
+                  <label for="qr-new-acc-label" class="sr-only">Nama Akun WhatsApp Baru</label>
+                  <input
+                    id="qr-new-acc-label"
+                    data-testid="new-wa-account-label-input"
+                    type="text"
+                    formControlName="label"
+                    placeholder="Contoh: Admin CS 2 / Nomor Cadangan"
+                    class="h-8 min-w-[200px] flex-1 rounded-lg border border-[#D1D7DB] bg-white px-3 text-xs text-[#111B21] focus:border-[#00A884] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    data-testid="submit-new-wa-account-btn"
+                    [disabled]="osnData.waSessionSwitching() || addAccountForm.invalid"
+                    class="inline-flex h-8 items-center gap-1 rounded-lg bg-[#008069] px-3 text-xs font-semibold text-white hover:bg-[#006D59] disabled:opacity-50"
+                  >
+                    <mat-icon class="!text-[15px] !w-[15px] !h-[15px]">qr_code_2</mat-icon>
+                    <span>Buat Slot &amp; Scan QR</span>
+                  </button>
+                  <button
+                    type="button"
+                    (click)="showAddAccountForm.set(false)"
+                    class="inline-flex h-8 items-center rounded-lg border border-[#D1D7DB] bg-white px-2.5 text-xs font-medium text-[#54656F] hover:bg-[#F0F2F5]"
+                  >
+                    Batal
+                  </button>
+                </form>
+              }
+            </div>
+
             <div class="grid grid-cols-1 items-center gap-10 md:grid-cols-12">
               <!-- Left: Pairing Instructions -->
               <div class="space-y-6 md:col-span-7">
@@ -239,7 +374,7 @@ import {ConfirmDialog} from './confirm-dialog';
                     }
                   </p>
                   <p class="mt-1 font-mono text-[11px] text-[#667781] tabular-nums">
-                    {{ osnData.botConfig().botPhoneNumber }} · Sinkronisasi QR Real-Time
+                    {{ osnData.activeWaSession()?.label || 'Akun Utama' }} · {{ osnData.botConfig().botPhoneNumber }} · Sinkronisasi QR Real-Time
                   </p>
                 </div>
               </div>
@@ -361,7 +496,7 @@ import {ConfirmDialog} from './confirm-dialog';
               <button
                 type="button"
                 data-testid="unlink-wa-btn"
-                (click)="disconnectBarcode()"
+                (click)="requestUnlinkActiveSession()"
                 aria-label="Putuskan tautan WhatsApp"
                 title="Putuskan Tautan &amp; Scan Barcode Ulang"
                 class="inline-flex h-9 w-9 items-center justify-center rounded-full transition-colors hover:bg-rose-50 hover:text-rose-600"
@@ -369,6 +504,173 @@ import {ConfirmDialog} from './confirm-dialog';
                 <mat-icon class="!text-[20px] !w-[20px] !h-[20px]">logout</mat-icon>
               </button>
             </div>
+          </div>
+
+          <!-- Multi-Akun WhatsApp Switcher Strip -->
+          <div
+            data-testid="console-multi-session-bar"
+            class="shrink-0 border-b border-[#E9EDEF] bg-[#F8FAFC] px-3 py-2"
+          >
+            <div class="flex items-center gap-1.5">
+              <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5">
+                @for (acc of osnData.waSessionsSnapshot().sessions; track acc.id) {
+                  <div
+                    class="inline-flex shrink-0 items-center rounded-lg border text-[11px] transition-colors"
+                    [class]="
+                      acc.id === osnData.waSessionsSnapshot().activeSessionId
+                        ? 'border-[#00A884] bg-[#E7FCE3] text-[#008069] font-semibold'
+                        : 'border-[#D1D7DB] bg-white text-[#3B4A54]'
+                    "
+                  >
+                    <button
+                      type="button"
+                      [attr.data-testid]="'session-pill-' + acc.id"
+                      (click)="onSwitchSession(acc.id)"
+                      [disabled]="osnData.waSessionSwitching()"
+                      [title]="(acc.pairedPhone || acc.label) + ' (' + (acc.status === 'connected' ? 'Terhubung' : 'Menunggu QR') + ')'"
+                      class="inline-flex items-center gap-1.5 px-2 py-1 whitespace-nowrap hover:opacity-90 disabled:opacity-60"
+                    >
+                      <span
+                        class="h-2 w-2 shrink-0 rounded-full"
+                        [class]="
+                          acc.status === 'connected'
+                            ? 'bg-[#25D366]'
+                            : acc.status === 'error'
+                              ? 'bg-rose-500'
+                              : 'bg-amber-400'
+                        "
+                      ></span>
+                      <span class="max-w-[96px] truncate">{{ acc.label }}</span>
+                      @if (acc.unreadTotal > 0) {
+                        <span class="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#25D366] px-1 font-mono text-[10px] font-bold text-white tabular-nums">
+                          {{ acc.unreadTotal }}
+                        </span>
+                      }
+                    </button>
+                    @if (!acc.isDefault && acc.id === osnData.waSessionsSnapshot().activeSessionId) {
+                      <button
+                        type="button"
+                        [attr.data-testid]="'remove-session-' + acc.id"
+                        (click)="requestRemoveSession(acc.id, acc.label)"
+                        [attr.aria-label]="'Hapus sesi ' + acc.label"
+                        title="Hapus Sesi Akun Ini"
+                        class="inline-flex h-6 w-6 items-center justify-center border-l border-[#00A884]/25 text-[#54656F] hover:text-rose-600"
+                      >
+                        <mat-icon class="!text-[13px] !w-[13px] !h-[13px]">close</mat-icon>
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+
+              @if (osnData.activeWaSession(); as activeAcc) {
+                <button
+                  type="button"
+                  data-testid="rename-active-session-btn"
+                  (click)="startRenameSession(activeAcc.id, activeAcc.label)"
+                  aria-label="Ubah nama akun WhatsApp aktif"
+                  title="Ubah Nama Akun Aktif"
+                  class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#D1D7DB] bg-white text-[#54656F] hover:bg-[#E9EDEF] hover:text-[#111B21]"
+                >
+                  <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">edit</mat-icon>
+                </button>
+              }
+
+              <button
+                type="button"
+                data-testid="add-wa-session-btn"
+                (click)="toggleAddAccountForm()"
+                [disabled]="osnData.waSessionSwitching() || osnData.waSessionsSnapshot().sessions.length >= maxWaSessions"
+                aria-label="Tambah akun WhatsApp baru"
+                title="Login Akun WhatsApp Baru"
+                class="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-[#00A884] px-2 text-[11px] font-semibold text-white hover:bg-[#008069] disabled:opacity-50 whitespace-nowrap"
+              >
+                <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">person_add</mat-icon>
+                <span>Akun</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="console-logout-all-wa-sessions-btn"
+                (click)="requestLogoutAllSessions()"
+                [disabled]="osnData.waSessionSwitching() || osnData.qrRefreshing()"
+                aria-label="Logout dan hapus semua sesi WhatsApp"
+                title="Logout & Hapus Semua Sesi WA"
+                class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+              >
+                <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">delete_sweep</mat-icon>
+              </button>
+            </div>
+
+            @if (showAddAccountForm()) {
+              <form
+                [formGroup]="addAccountForm"
+                (ngSubmit)="onCreateNewAccount()"
+                class="mt-2 flex items-center gap-1.5 border-t border-[#E9EDEF] pt-2"
+              >
+                <label for="console-new-acc-label" class="sr-only">Nama Akun Baru</label>
+                <input
+                  id="console-new-acc-label"
+                  data-testid="new-wa-account-label-input"
+                  type="text"
+                  formControlName="label"
+                  placeholder="Nama akun baru (mis. Admin OSN 2)"
+                  class="h-7 min-w-0 flex-1 rounded-md border border-[#D1D7DB] bg-white px-2.5 text-xs text-[#111B21] focus:border-[#00A884] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  data-testid="submit-new-wa-account-btn"
+                  [disabled]="osnData.waSessionSwitching() || addAccountForm.invalid"
+                  class="inline-flex h-7 items-center gap-1 rounded-md bg-[#008069] px-2.5 text-[11px] font-semibold text-white hover:bg-[#006D59] disabled:opacity-50 whitespace-nowrap"
+                >
+                  <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">qr_code_2</mat-icon>
+                  <span>Tambah</span>
+                </button>
+                <button
+                  type="button"
+                  (click)="showAddAccountForm.set(false)"
+                  aria-label="Batal tambah akun"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#D1D7DB] bg-white text-[#54656F] hover:bg-[#F0F2F5]"
+                >
+                  <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">close</mat-icon>
+                </button>
+              </form>
+            }
+
+            @if (renameSessionTarget(); as rTarget) {
+              <form
+                [formGroup]="renameSessionForm"
+                (ngSubmit)="onSaveSessionRename()"
+                class="mt-2 flex items-center gap-1.5 border-t border-[#E9EDEF] pt-2"
+              >
+                <label for="console-rename-acc" class="sr-only">Ubah Nama Akun {{ rTarget.label }}</label>
+                <input
+                  id="console-rename-acc"
+                  data-testid="rename-wa-account-input"
+                  type="text"
+                  formControlName="label"
+                  placeholder="Nama baru akun WhatsApp"
+                  class="h-7 min-w-0 flex-1 rounded-md border border-[#D1D7DB] bg-white px-2.5 text-xs text-[#111B21] focus:border-[#00A884] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  data-testid="save-rename-wa-account-btn"
+                  [disabled]="renameSessionForm.invalid"
+                  class="inline-flex h-7 items-center gap-1 rounded-md bg-[#008069] px-2.5 text-[11px] font-semibold text-white hover:bg-[#006D59] disabled:opacity-50 whitespace-nowrap"
+                >
+                  <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">check</mat-icon>
+                  <span>Simpan</span>
+                </button>
+                <button
+                  type="button"
+                  (click)="renameSessionTarget.set(null)"
+                  aria-label="Batal ubah nama akun"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#D1D7DB] bg-white text-[#54656F] hover:bg-[#F0F2F5]"
+                >
+                  <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">close</mat-icon>
+                </button>
+              </form>
+            }
           </div>
 
           <!-- Sub-Navigation Tabs: Chat / Status / Saluran -->
@@ -556,6 +858,40 @@ import {ConfirmDialog} from './confirm-dialog';
                   </button>
                   <button
                     type="button"
+                    data-testid="filter-yellow-btn"
+                    (click)="chatFilter.set('yellow')"
+                    title="Chat bertanda Kuning: CS AI belum memahami maksud pesan / perlu dicek admin"
+                    class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
+                    [class]="
+                      chatFilter() === 'yellow'
+                        ? 'bg-amber-400 text-amber-950 font-semibold'
+                        : yellowFlagCount() > 0
+                          ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
+                          : 'bg-[#F0F2F5] text-[#54656F] hover:bg-[#E9EDEF]'
+                    "
+                  >
+                    <span class="h-2 w-2 rounded-full bg-amber-500"></span>
+                    <span>Kuning ({{ yellowFlagCount() }})</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="filter-red-btn"
+                    (click)="chatFilter.set('red')"
+                    title="Chat bertanda Merah: terindikasi komplain, marah, sebal, atau frustasi"
+                    class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
+                    [class]="
+                      chatFilter() === 'red'
+                        ? 'bg-rose-600 text-white font-semibold'
+                        : redFlagCount() > 0
+                          ? 'bg-rose-100 text-rose-800 hover:bg-rose-200'
+                          : 'bg-[#F0F2F5] text-[#54656F] hover:bg-[#E9EDEF]'
+                    "
+                  >
+                    <span class="h-2 w-2 rounded-full bg-rose-500"></span>
+                    <span>Merah ({{ redFlagCount() }})</span>
+                  </button>
+                  <button
+                    type="button"
                     data-testid="filter-archived-btn"
                     (click)="chatFilter.set('archived')"
                     class="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors"
@@ -601,6 +937,31 @@ import {ConfirmDialog} from './confirm-dialog';
                   </button>
                 }
               </div>
+
+              @if (isRealWaConnected() && unansweredPrivateCount() > 0) {
+                <button
+                  type="button"
+                  data-testid="reply-unanswered-btn"
+                  (click)="onReplyUnansweredChats()"
+                  [disabled]="osnData.unansweredSweepBusy()"
+                  aria-label="Balas pesan chat yang belum terbalas secara otomatis"
+                  class="flex h-8 w-full items-center justify-between gap-2 rounded-lg border border-[#00A884]/35 bg-[#E7FCE3] px-2.5 text-xs font-semibold text-[#008069] transition-colors hover:bg-[#D5F8CE] disabled:opacity-60"
+                >
+                  <span class="inline-flex min-w-0 items-center gap-1.5 truncate">
+                    <mat-icon class="!text-[15px] !w-[15px] !h-[15px] shrink-0">mark_chat_unread</mat-icon>
+                    <span class="truncate">
+                      {{
+                        osnData.unansweredSweepBusy()
+                          ? 'Memproses balasan tertunda...'
+                          : 'Balas Belum Terbalas (' + unansweredPrivateCount() + ')'
+                      }}
+                    </span>
+                  </span>
+                  <span class="shrink-0 rounded bg-[#008069] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    Auto CS
+                  </span>
+                </button>
+              }
             }
           </div>
 
@@ -615,11 +976,8 @@ import {ConfirmDialog} from './confirm-dialog';
                 @for (chat of filteredRealChats(); track chat.jid) {
                   <div
                     class="group flex w-full items-center gap-1.5 px-2.5 py-2 transition-colors"
-                    [class]="
-                      osnData.selectedWaJid() === chat.jid
-                        ? 'bg-[#F0F2F5]'
-                        : 'bg-white hover:bg-[#F5F6F6]'
-                    "
+                    [attr.data-flag]="chat.attentionFlag?.color || 'none'"
+                    [class]="getChatRowClass(osnData.selectedWaJid() === chat.jid, chat.attentionFlag?.color)"
                   >
                     <button
                       type="button"
@@ -681,8 +1039,25 @@ import {ConfirmDialog} from './confirm-dialog';
                             </span>
                           }
                         </div>
-                        @if ((chat.labels?.length ?? 0) > 0) {
+                        @if ((chat.labels?.length ?? 0) > 0 || (chat.attentionFlag && chat.attentionFlag.color !== 'none')) {
                           <div class="mt-1 flex flex-wrap items-center gap-1">
+                            @if (chat.attentionFlag?.color === 'red') {
+                              <span
+                                class="inline-flex items-center gap-1 rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                                [title]="chat.attentionFlag?.reason || 'Indikasi komplain / marah'"
+                              >
+                                <mat-icon class="!text-[11px] !w-[11px] !h-[11px]">report</mat-icon>
+                                <span>Merah · Komplain</span>
+                              </span>
+                            } @else if (chat.attentionFlag?.color === 'yellow') {
+                              <span
+                                class="inline-flex items-center gap-1 rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950"
+                                [title]="chat.attentionFlag?.reason || 'CS AI belum yakin'"
+                              >
+                                <mat-icon class="!text-[11px] !w-[11px] !h-[11px]">help_outline</mat-icon>
+                                <span>Kuning · Perlu Cek</span>
+                              </span>
+                            }
                             @for (lbl of (chat.labels ?? []).slice(0, 2); track lbl) {
                               <span
                                 class="inline-flex max-w-[140px] items-center gap-1 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-[#F0F2F5] text-[#3B4A54]"
@@ -762,11 +1137,8 @@ import {ConfirmDialog} from './confirm-dialog';
                 @for (conv of filteredConversations(); track conv.phoneNumber) {
                   <div
                     class="group flex w-full items-center gap-1.5 px-2.5 py-2 transition-colors"
-                    [class]="
-                      osnData.selectedPhone() === conv.phoneNumber
-                        ? 'bg-[#F0F2F5]'
-                        : 'bg-white hover:bg-[#F5F6F6]'
-                    "
+                    [attr.data-flag]="conv.attentionFlag?.color || 'none'"
+                    [class]="getChatRowClass(osnData.selectedPhone() === conv.phoneNumber, conv.attentionFlag?.color)"
                   >
                     <button
                       type="button"
@@ -816,8 +1188,25 @@ import {ConfirmDialog} from './confirm-dialog';
                             </span>
                           }
                         </div>
-                        @if ((conv.labels?.length ?? 0) > 0) {
+                        @if ((conv.labels?.length ?? 0) > 0 || (conv.attentionFlag && conv.attentionFlag.color !== 'none')) {
                           <div class="mt-1 flex flex-wrap items-center gap-1">
+                            @if (conv.attentionFlag?.color === 'red') {
+                              <span
+                                class="inline-flex items-center gap-1 rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                                [title]="conv.attentionFlag?.reason || 'Indikasi komplain / marah'"
+                              >
+                                <mat-icon class="!text-[11px] !w-[11px] !h-[11px]">report</mat-icon>
+                                <span>Merah · Komplain</span>
+                              </span>
+                            } @else if (conv.attentionFlag?.color === 'yellow') {
+                              <span
+                                class="inline-flex items-center gap-1 rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950"
+                                [title]="conv.attentionFlag?.reason || 'CS AI belum yakin'"
+                              >
+                                <mat-icon class="!text-[11px] !w-[11px] !h-[11px]">help_outline</mat-icon>
+                                <span>Kuning · Perlu Cek</span>
+                              </span>
+                            }
                             @for (lbl of (conv.labels ?? []).slice(0, 2); track lbl) {
                               <span
                                 class="inline-flex max-w-[140px] items-center gap-1 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-[#F0F2F5] text-[#3B4A54]"
@@ -1387,6 +1776,28 @@ import {ConfirmDialog} from './confirm-dialog';
                     </button>
                     <button
                       type="button"
+                      data-testid="header-flag-yellow-btn"
+                      (click)="onSetChatFlag(realChat.jid, realChat.attentionFlag?.color === 'yellow' ? 'none' : 'yellow', true)"
+                      [attr.aria-label]="realChat.attentionFlag?.color === 'yellow' ? 'Hapus tanda kuning chat ini' : 'Tandai kuning chat ini'"
+                      [title]="realChat.attentionFlag?.color === 'yellow' ? 'Hapus Tanda Kuning' : 'Tandai Kuning (Perlu Dicek)'"
+                      class="inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors shrink-0"
+                      [class]="realChat.attentionFlag?.color === 'yellow' ? 'border-amber-400 bg-amber-100 text-amber-800' : 'border-[#D1D7DB] bg-white text-amber-600 hover:bg-amber-50'"
+                    >
+                      <mat-icon class="!text-[17px] !w-[17px] !h-[17px]">flag</mat-icon>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="header-flag-red-btn"
+                      (click)="onSetChatFlag(realChat.jid, realChat.attentionFlag?.color === 'red' ? 'none' : 'red', true)"
+                      [attr.aria-label]="realChat.attentionFlag?.color === 'red' ? 'Hapus tanda merah chat ini' : 'Tandai merah chat ini'"
+                      [title]="realChat.attentionFlag?.color === 'red' ? 'Hapus Tanda Merah' : 'Tandai Merah (Komplain / Emosi)'"
+                      class="inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors shrink-0"
+                      [class]="realChat.attentionFlag?.color === 'red' ? 'border-rose-500 bg-rose-100 text-rose-700' : 'border-[#D1D7DB] bg-white text-rose-600 hover:bg-rose-50'"
+                    >
+                      <mat-icon class="!text-[17px] !w-[17px] !h-[17px]">report</mat-icon>
+                    </button>
+                    <button
+                      type="button"
                       data-testid="header-pin-chat-btn"
                       (click)="onTogglePinChat(realChat.jid, !realChat.isPinned, true)"
                       [attr.aria-label]="realChat.isPinned ? 'Lepas sematan chat ini' : 'Sematkan chat ini'"
@@ -1441,6 +1852,28 @@ import {ConfirmDialog} from './confirm-dialog';
                     >
                       <mat-icon class="!text-[16px] !w-[16px] !h-[16px] text-[#008069]">label</mat-icon>
                       <span class="hidden md:inline">Label ({{ activeConv.labels?.length ?? 0 }})</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="header-flag-yellow-btn"
+                      (click)="onSetChatFlag(activeConv.phoneNumber, activeConv.attentionFlag?.color === 'yellow' ? 'none' : 'yellow', false)"
+                      [attr.aria-label]="activeConv.attentionFlag?.color === 'yellow' ? 'Hapus tanda kuning chat ini' : 'Tandai kuning chat ini'"
+                      [title]="activeConv.attentionFlag?.color === 'yellow' ? 'Hapus Tanda Kuning' : 'Tandai Kuning (Perlu Dicek)'"
+                      class="inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors shrink-0"
+                      [class]="activeConv.attentionFlag?.color === 'yellow' ? 'border-amber-400 bg-amber-100 text-amber-800' : 'border-[#D1D7DB] bg-white text-amber-600 hover:bg-amber-50'"
+                    >
+                      <mat-icon class="!text-[17px] !w-[17px] !h-[17px]">flag</mat-icon>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="header-flag-red-btn"
+                      (click)="onSetChatFlag(activeConv.phoneNumber, activeConv.attentionFlag?.color === 'red' ? 'none' : 'red', false)"
+                      [attr.aria-label]="activeConv.attentionFlag?.color === 'red' ? 'Hapus tanda merah chat ini' : 'Tandai merah chat ini'"
+                      [title]="activeConv.attentionFlag?.color === 'red' ? 'Hapus Tanda Merah' : 'Tandai Merah (Komplain / Emosi)'"
+                      class="inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors shrink-0"
+                      [class]="activeConv.attentionFlag?.color === 'red' ? 'border-rose-500 bg-rose-100 text-rose-700' : 'border-[#D1D7DB] bg-white text-rose-600 hover:bg-rose-50'"
+                    >
+                      <mat-icon class="!text-[17px] !w-[17px] !h-[17px]">report</mat-icon>
                     </button>
                     <button
                       type="button"
@@ -1520,6 +1953,59 @@ import {ConfirmDialog} from './confirm-dialog';
               </div>
             </div>
 
+            <!-- Automatic Yellow / Red Chat Attention Alert Banner -->
+            @if (activeAttentionFlag(); as flag) {
+              @if (flag.color === 'red' || flag.color === 'yellow') {
+                <div
+                  data-testid="active-chat-attention-banner"
+                  class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs"
+                  [class]="
+                    flag.color === 'red'
+                      ? 'border-rose-200 bg-rose-50 text-rose-900'
+                      : 'border-amber-200 bg-amber-50 text-amber-950'
+                  "
+                >
+                  <div class="flex min-w-0 items-start gap-2">
+                    <mat-icon
+                      class="!text-[18px] !w-[18px] !h-[18px] shrink-0 mt-0.5"
+                      [class]="flag.color === 'red' ? 'text-rose-600' : 'text-amber-600'"
+                    >
+                      {{ flag.color === 'red' ? 'report' : 'help_outline' }}
+                    </mat-icon>
+                    <div class="min-w-0">
+                      <p class="font-semibold">
+                        {{
+                          flag.color === 'red'
+                            ? 'Penandaan Merah · Terindikasi Komplain / Marah / Jawaban Tidak Sesuai'
+                            : 'Penandaan Kuning · CS AI Belum Yakin Memahami Maksud Pesan'
+                        }}
+                      </p>
+                      <p class="mt-0.5 text-[11px] opacity-90">
+                        {{ flag.reason }}
+                        @if (flag.detectedAt) {
+                          <span class="ml-1 font-mono opacity-75">· {{ flag.detectedAt | date: 'dd/MM HH:mm' }}</span>
+                        }
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="resolve-chat-flag-btn"
+                    (click)="onClearActiveChatFlag()"
+                    class="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap"
+                    [class]="
+                      flag.color === 'red'
+                        ? 'border-rose-300 bg-white text-rose-700 hover:bg-rose-100'
+                        : 'border-amber-300 bg-white text-amber-900 hover:bg-amber-100'
+                    "
+                  >
+                    <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">check_circle</mat-icon>
+                    <span>Tandai Selesai</span>
+                  </button>
+                </div>
+              }
+            }
+
             <!-- Pinned Messages Sticky Strip (Max 5 per Chat) -->
             @if (activePinnedMessageCount() > 0) {
               <div
@@ -1571,7 +2057,8 @@ import {ConfirmDialog} from './confirm-dialog';
             <!-- Authentic WhatsApp Chat Wallpaper & Bubbles -->
             <div
               #chatScroll
-              class="wa-chat-wallpaper min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-4 sm:px-10"
+              (scroll)="onChatScroll()"
+              class="wa-chat-wallpaper relative min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-4 sm:px-10"
               data-testid="wa-chat-thread"
             >
               @if (isRealWaConnected()) {
@@ -1625,6 +2112,7 @@ import {ConfirmDialog} from './confirm-dialog';
                                 [src]="imgSrc"
                                 [alt]="msg.caption || 'Foto WhatsApp'"
                                 referrerpolicy="no-referrer"
+                                (load)="onChatMediaLoaded()"
                                 (error)="onMediaImgError($event, msg.thumbnailDataUrl)"
                                 class="max-h-72 w-full object-contain"
                               />
@@ -1647,6 +2135,7 @@ import {ConfirmDialog} from './confirm-dialog';
                               [src]="msg.thumbnailDataUrl"
                               alt="Thumbnail Video WhatsApp"
                               referrerpolicy="no-referrer"
+                              (load)="onChatMediaLoaded()"
                               class="mb-1.5 max-h-60 w-full rounded-lg object-cover"
                             />
                           }
@@ -1790,6 +2279,22 @@ import {ConfirmDialog} from './confirm-dialog';
                     Belum ada pesan di ruang chat ini. Kirim soal latihan atau perintah /jadwal dan /materi.
                   </p>
                 }
+              }
+
+              @if (showScrollToBottom()) {
+                <div class="sticky bottom-2 z-10 flex justify-end pointer-events-none">
+                  <button
+                    type="button"
+                    data-testid="scroll-to-latest-btn"
+                    (click)="scrollChatToBottomNow(false)"
+                    aria-label="Gulir ke pesan terbaru"
+                    title="Ke Pesan Terbaru"
+                    class="pointer-events-auto inline-flex h-9 items-center gap-1 rounded-xl border border-[#D1D7DB] bg-white/95 px-3 text-xs font-semibold text-[#008069] shadow-sm transition-colors hover:bg-[#E7FCE3]"
+                  >
+                    <mat-icon class="!text-[18px] !w-[18px] !h-[18px]">keyboard_double_arrow_down</mat-icon>
+                    <span class="hidden sm:inline">Pesan Terbaru</span>
+                  </button>
+                </div>
               }
             </div>
 
@@ -2144,6 +2649,47 @@ import {ConfirmDialog} from './confirm-dialog';
         (cancelled)="deleteConfirmTarget.set(null)"
       />
     }
+
+    <!-- Remove Multi-Session Account Confirmation Dialog (accessible from both QR & Console) -->
+    <app-confirm-dialog
+      [open]="removeSessionConfirmTarget() !== null"
+      title="Hapus Sesi Akun WhatsApp"
+      [description]="
+        'Anda yakin ingin memutuskan tautan & menghapus sesi akun ' +
+        (removeSessionConfirmTarget()?.label ?? '') +
+        '?'
+      "
+      detail="Akun WhatsApp lainnya akan tetap login dan berjalan normal di latar belakang."
+      confirmLabel="Hapus Sesi"
+      (confirmed)="confirmRemoveSession()"
+      (cancelled)="removeSessionConfirmTarget.set(null)"
+    />
+
+    <!-- Unlink Active Account Confirmation Dialog -->
+    <app-confirm-dialog
+      [open]="unlinkConfirmTarget() !== null"
+      title="Putuskan Tautan Perangkat WhatsApp"
+      [description]="
+        'Putuskan tautan WhatsApp untuk akun ' +
+        (unlinkConfirmTarget()?.label ?? '') +
+        '?'
+      "
+      detail="Anda perlu scan barcode QR ulang untuk menghubungkan kembali akun ini. Akun WA lain tetap aktif."
+      confirmLabel="Putuskan Tautan"
+      (confirmed)="confirmUnlinkActiveSession()"
+      (cancelled)="unlinkConfirmTarget.set(null)"
+    />
+
+    <!-- Logout & Delete All WA Sessions Confirmation Dialog -->
+    <app-confirm-dialog
+      [open]="logoutAllConfirmOpen()"
+      title="Logout &amp; Hapus Semua Sesi WhatsApp"
+      description="Anda yakin ingin mengeluarkan seluruh akun WhatsApp yang pernah login dan menghapus semua file sesi?"
+      detail="Semua kredensial sesi WhatsApp lama akan dibersihkan total sehingga Anda dapat scan barcode QR baru yang lebih stabil."
+      confirmLabel="Logout &amp; Hapus Semua"
+      (confirmed)="confirmLogoutAllSessions()"
+      (cancelled)="logoutAllConfirmOpen.set(false)"
+    />
   `,
   styles: [
     `
@@ -2175,12 +2721,18 @@ export class WhatsappBotPanel {
   readonly bidangList = OSN_BIDANG_LIST;
   readonly maxPinnedChats = MAX_PINNED_CHATS;
   readonly maxPinnedMessages = MAX_PINNED_MESSAGES;
+  readonly maxWaSessions = 8;
   readonly sending = signal(false);
   readonly linking = signal(false);
   readonly broadcasting = signal(false);
   readonly botError = signal<string | null>(null);
+  readonly showAddAccountForm = signal(false);
+  readonly renameSessionTarget = signal<{id: string; label: string} | null>(null);
+  readonly removeSessionConfirmTarget = signal<{id: string; label: string} | null>(null);
+  readonly unlinkConfirmTarget = signal<{id: string; label: string} | null>(null);
+  readonly logoutAllConfirmOpen = signal(false);
   readonly chatSearch = signal('');
-  readonly chatFilter = signal<'all' | 'participant' | 'group' | 'archived'>('all');
+  readonly chatFilter = signal<'all' | 'participant' | 'group' | 'archived' | 'yellow' | 'red'>('all');
   readonly labelFilter = signal<string>('');
   readonly labelEditorTarget = signal<{
     keyOrPhone: string;
@@ -2285,6 +2837,40 @@ export class WhatsappBotPanel {
       : this.conversations().filter((c) => Boolean(c.isPinned)).length,
   );
 
+  readonly yellowFlagCount = computed(() =>
+    this.isRealWaConnected()
+      ? this.osnData.realWaState().chats.filter(
+          (c) => !c.isArchived && c.attentionFlag?.color === 'yellow',
+        ).length
+      : this.conversations().filter(
+          (c) => !c.isArchived && c.attentionFlag?.color === 'yellow',
+        ).length,
+  );
+
+  readonly redFlagCount = computed(() =>
+    this.isRealWaConnected()
+      ? this.osnData.realWaState().chats.filter(
+          (c) => !c.isArchived && c.attentionFlag?.color === 'red',
+        ).length
+      : this.conversations().filter(
+          (c) => !c.isArchived && c.attentionFlag?.color === 'red',
+        ).length,
+  );
+
+  readonly unansweredPrivateCount = computed(() => {
+    if (!this.isRealWaConnected()) return 0;
+    const now = Date.now();
+    const maxAgeMs = 48 * 60 * 60_000;
+    return this.osnData.realWaState().chats.filter((c) => {
+      if (c.isGroup || c.isArchived) return false;
+      if (c.lastSender !== 'user') return false;
+      const msg = (c.lastMessage || '').trim();
+      if (!msg || msg.toLowerCase().startsWith('[pesan terenkripsi')) return false;
+      const ts = c.lastTimestamp < 1e12 ? c.lastTimestamp * 1000 : c.lastTimestamp;
+      return ts > 0 && now - ts <= maxAgeMs;
+    }).length;
+  });
+
   readonly filteredRealChats = computed(() => {
     const q = this.chatSearch().trim().toLowerCase();
     const filter = this.chatFilter();
@@ -2297,6 +2883,8 @@ export class WhatsappBotPanel {
         if (archived) return false;
         if (filter === 'participant' && c.isGroup) return false;
         if (filter === 'group' && !c.isGroup) return false;
+        if (filter === 'yellow' && c.attentionFlag?.color !== 'yellow') return false;
+        if (filter === 'red' && c.attentionFlag?.color !== 'red') return false;
       }
       if (lbl && !(c.labels ?? []).includes(lbl)) return false;
       if (!q) return true;
@@ -2343,6 +2931,8 @@ export class WhatsappBotPanel {
         if (archived) return false;
         if (filter === 'participant' && c.isGroup) return false;
         if (filter === 'group' && !c.isGroup) return false;
+        if (filter === 'yellow' && c.attentionFlag?.color !== 'yellow') return false;
+        if (filter === 'red' && c.attentionFlag?.color !== 'red') return false;
       }
       if (lbl && !(c.labels ?? []).includes(lbl)) return false;
       if (!q) return true;
@@ -2360,6 +2950,12 @@ export class WhatsappBotPanel {
     if (!selected) return null;
     return this.conversations().find((c) => c.phoneNumber === selected) ?? null;
   });
+
+  readonly activeAttentionFlag = computed((): ChatAttentionFlag | null =>
+    this.isRealWaConnected()
+      ? (this.activeRealChat()?.attentionFlag ?? null)
+      : (this.activeConversation()?.attentionFlag ?? null),
+  );
 
   readonly hasOpenConversation = computed(() =>
     this.isRealWaConnected()
@@ -2438,8 +3034,23 @@ export class WhatsappBotPanel {
   readonly pairPhoneForm = this.fb.nonNullable.group({
     phoneNumber: ['', [Validators.required, Validators.minLength(8)]],
   });
+  readonly addAccountForm = this.fb.nonNullable.group({
+    label: ['', [Validators.required, Validators.minLength(2)]],
+  });
+  readonly renameSessionForm = this.fb.nonNullable.group({
+    label: ['', [Validators.required, Validators.minLength(2)]],
+  });
 
-  private lastScrolledKey = '';
+  readonly showScrollToBottom = signal(false);
+
+  private lastScrolledThreadId = '';
+  private lastScrolledTailKey = '';
+  private forceScrollBottomNext = false;
+  private preserveAnchorOnPrepend: {
+    firstMsgId: string;
+    prevHeight: number;
+    prevTop: number;
+  } | null = null;
 
   constructor() {
     effect((onCleanup) => {
@@ -2454,24 +3065,95 @@ export class WhatsappBotPanel {
     });
 
     effect(() => {
-      const realConnected = this.isRealWaConnected();
-      const scrollKey = realConnected
-        ? `${this.activeRealChat()?.jid ?? ''}:${this.activeRealMessages().at(-1)?.id ?? ''}`
-        : `${this.osnData.selectedPhone()}:${this.activeThreadMessages().at(-1)?.id ?? ''}`;
-
-      if (!scrollKey || scrollKey === this.lastScrolledKey) return;
-      this.lastScrolledKey = scrollKey;
-
       const container = this.chatScroll()?.nativeElement;
-      if (container) {
+      const hasOpen = this.hasOpenConversation();
+      const realConnected = this.isRealWaConnected();
+      const realMsgs = realConnected ? this.activeRealMessages() : [];
+      const simMsgs = realConnected ? [] : this.activeThreadMessages();
+      const threadId = realConnected
+        ? (this.activeRealChat()?.jid ?? '')
+        : this.osnData.selectedPhone();
+      const firstId = realConnected ? (realMsgs[0]?.id ?? '') : String(simMsgs[0]?.id ?? '');
+      const tailId = realConnected
+        ? (realMsgs.at(-1)?.id ?? '')
+        : String(simMsgs.at(-1)?.id ?? '');
+      const count = realConnected ? realMsgs.length : simMsgs.length;
+      const tailKey = `${threadId}:${tailId}:${count}`;
+
+      if (!hasOpen || !threadId) {
+        this.lastScrolledThreadId = '';
+        this.lastScrolledTailKey = '';
+        this.forceScrollBottomNext = false;
+        this.showScrollToBottom.set(false);
+        return;
+      }
+
+      if (!container) {
+        return;
+      }
+
+      if (
+        this.preserveAnchorOnPrepend &&
+        firstId &&
+        firstId !== this.preserveAnchorOnPrepend.firstMsgId
+      ) {
+        const anchor = this.preserveAnchorOnPrepend;
+        this.preserveAnchorOnPrepend = null;
+        this.lastScrolledThreadId = threadId;
+        this.lastScrolledTailKey = tailKey;
         queueMicrotask(() => {
-          container.scrollTop = container.scrollHeight;
-          setTimeout(() => {
-            container.scrollTop = container.scrollHeight;
-          }, 50);
+          const el = this.chatScroll()?.nativeElement;
+          if (!el) return;
+          const delta = el.scrollHeight - anchor.prevHeight;
+          el.scrollTop = Math.max(0, anchor.prevTop + delta);
         });
+        return;
+      }
+
+      const threadChanged = threadId !== this.lastScrolledThreadId;
+      const tailChanged = tailKey !== this.lastScrolledTailKey;
+
+      if (this.forceScrollBottomNext || threadChanged || tailChanged) {
+        this.lastScrolledThreadId = threadId;
+        this.lastScrolledTailKey = tailKey;
+        this.forceScrollBottomNext = false;
+        this.scrollChatToBottomNow(true);
       }
     });
+  }
+
+  scrollChatToBottomNow(withFollowUpPasses = true): void {
+    const applyScroll = () => {
+      const el = this.chatScroll()?.nativeElement;
+      if (!el) return;
+      el.scrollTop = el.scrollHeight;
+      this.showScrollToBottom.set(false);
+    };
+
+    applyScroll();
+    queueMicrotask(applyScroll);
+    if (withFollowUpPasses && typeof window !== 'undefined') {
+      requestAnimationFrame(applyScroll);
+      setTimeout(applyScroll, 45);
+      setTimeout(applyScroll, 180);
+    }
+  }
+
+  onChatScroll(): void {
+    const el = this.chatScroll()?.nativeElement;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    this.showScrollToBottom.set(distanceFromBottom > 160);
+  }
+
+  onChatMediaLoaded(): void {
+    const el = this.chatScroll()?.nativeElement;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < 320 || !this.showScrollToBottom()) {
+      el.scrollTop = el.scrollHeight;
+      this.showScrollToBottom.set(false);
+    }
   }
 
   async rotateBarcode(): Promise<void> {
@@ -2504,7 +3186,130 @@ export class WhatsappBotPanel {
   }
 
   async disconnectBarcode(): Promise<void> {
-    await this.osnData.disconnectWaGateway();
+    await this.osnData.disconnectWaGateway(this.osnData.waSessionsSnapshot().activeSessionId);
+  }
+
+  toggleAddAccountForm(): void {
+    const next = !this.showAddAccountForm();
+    this.showAddAccountForm.set(next);
+    if (next) {
+      this.renameSessionTarget.set(null);
+      const count = this.osnData.waSessionsSnapshot().sessions.length || 1;
+      this.addAccountForm.reset({label: `Akun OSN ${count + 1}`});
+    }
+  }
+
+  async onCreateNewAccount(): Promise<void> {
+    if (this.addAccountForm.invalid) return;
+    const label = this.addAccountForm.controls.label.value.trim();
+    this.showAddAccountForm.set(false);
+    this.selfAvatarFailed.set(false);
+    this.failedAvatarJids.set(new Set());
+    try {
+      await this.osnData.createWaSession(label);
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || 'Gagal membuat sesi akun WhatsApp baru.',
+      );
+    }
+  }
+
+  async onSwitchSession(sessionId: string): Promise<void> {
+    if (sessionId === this.osnData.waSessionsSnapshot().activeSessionId) return;
+    this.showAddAccountForm.set(false);
+    this.renameSessionTarget.set(null);
+    this.selfAvatarFailed.set(false);
+    this.failedAvatarJids.set(new Set());
+    this.pendingMedia.set(null);
+    this.botError.set(null);
+    try {
+      await this.osnData.switchWaSession(sessionId);
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || 'Gagal berpindah akun WhatsApp.',
+      );
+    }
+  }
+
+  startRenameSession(id: string, label: string): void {
+    this.showAddAccountForm.set(false);
+    this.renameSessionTarget.set({id, label});
+    this.renameSessionForm.reset({label});
+  }
+
+  async onSaveSessionRename(): Promise<void> {
+    const target = this.renameSessionTarget();
+    if (!target || this.renameSessionForm.invalid) return;
+    const nextLabel = this.renameSessionForm.controls.label.value.trim();
+    try {
+      await this.osnData.renameWaSession(target.id, nextLabel);
+      this.renameSessionTarget.set(null);
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || 'Gagal mengubah nama akun WhatsApp.',
+      );
+    }
+  }
+
+  requestRemoveSession(id: string, label: string): void {
+    this.removeSessionConfirmTarget.set({id, label});
+  }
+
+  async confirmRemoveSession(): Promise<void> {
+    const target = this.removeSessionConfirmTarget();
+    this.removeSessionConfirmTarget.set(null);
+    if (!target) return;
+    try {
+      await this.osnData.removeWaSession(target.id, false);
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || 'Gagal menghapus sesi akun WhatsApp.',
+      );
+    }
+  }
+
+  requestUnlinkActiveSession(): void {
+    const active = this.osnData.activeWaSession();
+    this.unlinkConfirmTarget.set({
+      id: active?.id ?? this.osnData.waSessionsSnapshot().activeSessionId ?? 'default',
+      label: active?.label ?? 'Akun Utama',
+    });
+  }
+
+  async confirmUnlinkActiveSession(): Promise<void> {
+    const target = this.unlinkConfirmTarget();
+    this.unlinkConfirmTarget.set(null);
+    if (!target) return;
+    await this.osnData.disconnectWaGateway(target.id);
+  }
+
+  requestLogoutAllSessions(): void {
+    this.logoutAllConfirmOpen.set(true);
+  }
+
+  async confirmLogoutAllSessions(): Promise<void> {
+    this.logoutAllConfirmOpen.set(false);
+    this.selfAvatarFailed.set(false);
+    this.failedAvatarJids.set(new Set());
+    this.pendingMedia.set(null);
+    this.botError.set(null);
+    try {
+      await this.osnData.logoutAndDeleteAllWaSessions();
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || 'Gagal logout dan menghapus seluruh sesi WhatsApp.',
+      );
+    }
   }
 
   async syncRealChatsNow(): Promise<void> {
@@ -2514,6 +3319,15 @@ export class WhatsappBotPanel {
   }
 
   async loadOlderHistory(jid: string): Promise<void> {
+    const el = this.chatScroll()?.nativeElement;
+    const firstId = this.activeRealMessages()[0]?.id ?? '';
+    if (el && firstId) {
+      this.preserveAnchorOnPrepend = {
+        firstMsgId: firstId,
+        prevHeight: el.scrollHeight,
+        prevTop: el.scrollTop,
+      };
+    }
     await this.osnData.loadOlderWaHistory(jid);
   }
 
@@ -2640,9 +3454,13 @@ export class WhatsappBotPanel {
   }
 
   selectRealChat(jid: string): void {
+    this.preserveAnchorOnPrepend = null;
+    this.forceScrollBottomNext = true;
     this.osnData.waChatManuallyClosed.set(false);
     this.osnData.selectedWaJid.set(jid);
     this.mobileShowChat.set(true);
+    this.scrollChatToBottomNow(true);
+    void this.osnData.markRealWaChatRead(jid);
   }
 
   closeCurrentConversation(): void {
@@ -2659,6 +3477,27 @@ export class WhatsappBotPanel {
   }
 
   onEscapeKey(event: Event): void {
+    if (this.logoutAllConfirmOpen()) {
+      event.preventDefault();
+      this.logoutAllConfirmOpen.set(false);
+      return;
+    }
+    if (this.unlinkConfirmTarget()) {
+      event.preventDefault();
+      this.unlinkConfirmTarget.set(null);
+      return;
+    }
+    if (this.removeSessionConfirmTarget()) {
+      event.preventDefault();
+      this.removeSessionConfirmTarget.set(null);
+      return;
+    }
+    if (this.showAddAccountForm() || this.renameSessionTarget()) {
+      event.preventDefault();
+      this.showAddAccountForm.set(false);
+      this.renameSessionTarget.set(null);
+      return;
+    }
     if (this.labelEditorTarget()) {
       event.preventDefault();
       this.labelEditorTarget.set(null);
@@ -2776,10 +3615,53 @@ export class WhatsappBotPanel {
   }
 
   selectConversation(phone: string, bidang: OsnBidang): void {
+    this.preserveAnchorOnPrepend = null;
+    this.forceScrollBottomNext = true;
     this.osnData.waChatManuallyClosed.set(false);
     this.osnData.selectedPhone.set(phone);
     this.chatForm.controls.bidang.setValue(bidang);
     this.mobileShowChat.set(true);
+    this.scrollChatToBottomNow(true);
+  }
+
+  getChatRowClass(isSelected: boolean, flagColor?: ChatFlagColor | null): string {
+    if (flagColor === 'red') {
+      return isSelected
+        ? 'border-l-4 border-l-rose-600 bg-rose-100/90'
+        : 'border-l-4 border-l-rose-500 bg-rose-50/90 hover:bg-rose-100/75';
+    }
+    if (flagColor === 'yellow') {
+      return isSelected
+        ? 'border-l-4 border-l-amber-500 bg-amber-100/90'
+        : 'border-l-4 border-l-amber-400 bg-amber-50/90 hover:bg-amber-100/75';
+    }
+    return isSelected ? 'bg-[#F0F2F5]' : 'bg-white hover:bg-[#F5F6F6]';
+  }
+
+  async onSetChatFlag(
+    targetId: string,
+    color: ChatFlagColor,
+    isRealWa: boolean,
+  ): Promise<void> {
+    await this.osnData.setChatAttentionFlag(targetId, color, isRealWa);
+  }
+
+  async onClearActiveChatFlag(): Promise<void> {
+    if (this.isRealWaConnected()) {
+      const chat = this.activeRealChat();
+      if (chat) {
+        await this.osnData.setChatAttentionFlag(chat.jid, 'none', true);
+      }
+      return;
+    }
+    const conv = this.activeConversation();
+    if (conv) {
+      await this.osnData.setChatAttentionFlag(conv.phoneNumber, 'none', false);
+    }
+  }
+
+  async onReplyUnansweredChats(): Promise<void> {
+    await this.osnData.triggerReplyUnansweredChats(5, false);
   }
 
   async onTogglePinChat(

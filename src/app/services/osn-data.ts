@@ -4,6 +4,12 @@ import {Injectable, PLATFORM_ID, computed, inject, signal} from '@angular/core';
 import {firstValueFrom} from 'rxjs';
 import {OSN_CORE_KNOWLEDGE_SUMMARY} from '../core/osn-knowledge';
 import {buildRankedLeaderboard, groupBotConversations} from '../core/osn-logic';
+import {
+  DEFAULT_FINALIST_FOLLOWUP_DELAYS_MINUTES,
+  DEFAULT_OLYMPIAD_SCHEDULE,
+  FINAL_TICKET_GATEKEEPING_FORM_URL,
+} from '../core/osn-schedule-and-finalist';
+import {clearChatUnreadOptimistically} from '../core/wa-sync-utils';
 import type {
   AutomationAutoReplyMode,
   AutomationSnapshot,
@@ -17,23 +23,42 @@ import type {
   BroadcastSnapshot,
   BroadcastTargetMode,
   BroadcastTemplateItem,
+  CbtHandoverPushResult,
+  CbtMasterHandoverBundle,
+  ChatFlagColor,
+  ChatHistoryLearningSnapshot,
   CompetitionItem,
   DashboardSummary,
   ExternalAppBridgeConfig,
   ExternalDatabaseSnapshot,
+  FinalistClosingFollowUpSnapshot,
   LabelsSnapshot,
+  LeadFollowUpSnapshot,
+  LegacyFollowUpConfig,
+  LegacyFollowUpSnapshot,
+  LegacyFollowUpStatus,
+  ManualWaRegistrationRecord,
+  ManualWaRegistrationsSnapshot,
+  ManualWaRegistrationStatus,
   NotificationLogItem,
   OsnBidang,
+  OsnOlympiadScheduleConfig,
   OsnStage,
   ParticipantConversationState,
   PracticeQuestionItem,
   RealWaSyncState,
+  RegisteredParticipantAutomationSnapshot,
+  SavedOsnContactsSnapshot,
   ScheduledRecurrence,
   ScoreReportItem,
   SimChatMetaSnapshot,
+  StageReminderDispatchResult,
+  StageReminderRound,
   StudyMaterialItem,
   SyncedGeneralInfoItem,
+  WaAccountSessionSummary,
   WaAnalyticsSummary,
+  WaMultiSessionSnapshot,
   WaQrState,
   WaWarmConfig,
   WaWarmSnapshot,
@@ -94,7 +119,21 @@ export class OsnData {
   readonly selectedWaJid = signal<string | null>(null);
   readonly waChatManuallyClosed = signal<boolean>(false);
   readonly loadingOlderHistory = signal<boolean>(false);
+  private activelyOpenedWaJid: string | null = null;
+  private readonly localReadAtByJid = new Map<string, number>();
   readonly syncingChats = signal<boolean>(false);
+  readonly unansweredSweepBusy = signal<boolean>(false);
+  readonly waSessionsSnapshot = signal<WaMultiSessionSnapshot>({
+    activeSessionId: 'default',
+    connectedCount: 0,
+    sessions: [],
+    updatedAt: '',
+  });
+  readonly waSessionSwitching = signal<boolean>(false);
+  readonly activeWaSession = computed((): WaAccountSessionSummary | null => {
+    const snap = this.waSessionsSnapshot();
+    return snap.sessions.find((s) => s.id === snap.activeSessionId) ?? snap.sessions[0] ?? null;
+  });
   readonly analyticsSummary = signal<WaAnalyticsSummary | null>(null);
   readonly analyticsLoading = signal<boolean>(false);
   readonly warmSnapshot = signal<WaWarmSnapshot | null>(null);
@@ -109,24 +148,31 @@ export class OsnData {
     messagesProcessedInBackground: 0,
     lastActivityAt: null,
   });
+  readonly cbtExportBundle = signal<CbtMasterHandoverBundle | null>(null);
+  readonly chatLearningSnapshot = signal<ChatHistoryLearningSnapshot | null>(null);
+  readonly cbtExportLoading = signal<boolean>(false);
+  readonly cbtHandoverLoading = signal<boolean>(false);
+  readonly cbtPdfDownloading = signal<boolean>(false);
+  readonly chatLearningLoading = signal<boolean>(false);
   readonly workflowConfig = signal<BotAiWorkflowConfig>({
-    sopVersion: 'lkp-prestasi-v7',
-    botPersonaName: 'Kak Pendamping OSN',
-    botRoleTitle: 'Sahabat Pendamping Bunda/Ayah & Pembina Pendaftaran OSN',
+    sopVersion: 'lkp-prestasi-v12-kb-m1-m5',
+    botPersonaName: 'Naura',
+    botRoleTitle: 'Admin Pendamping Orang Tua & Peserta ATMA OSN 2026',
     organizationName: 'LKP PRESTASI NUSANTARA',
-    targetAudience: 'Bunda/Ayah / orang tua wali murid (termasuk yang belum terbiasa dengan teknologi)',
+    targetAudience: 'Ayah/Bunda orang tua/wali murid (ramah untuk yang awam teknologi)',
     personaTone: 'sabar_hangat_humble',
     primaryLanguage: 'id',
     emojiUsage: 'ekspresif',
     systemInstruction:
-      'Anda adalah Kak Pendamping OSN dari LKP PRESTASI NUSANTARA yang berbicara layaknya admin manusia asli: rendah hati (humble), hangat, ramah, sangat sabar, empatik, responsif, dan pantang menyerah membantu Bunda/Ayah sampai tuntas. WAJIB selalu menyapa dengan "Bunda/Ayah" dan DILARANG menyebut nama kontak atau nama profil WhatsApp pengirim. Berikan balasan yang agak panjang, mengalir alami, terasa hangat seperti manusia dengan emoji natural, dan JANGAN PERNAH mengulangi template yang sama berulang kali. Wajib mengacu pada Panduan Resmi 200 FAQ & Panduan Pengguna ATMA OSN 2026 serta cross-check ke Dashboard Login CBT OSN (https://ujiancbt.ai.studio/), DILARANG mengarang data, dan DILARANG KERAS membagikan data waktu pengerjaan siswa (waktuDetik).',
+      'Anda adalah Naura, admin CS pendamping manusia dari LKP PRESTASI NUSANTARA (ATMA OSN 2026 yang SUDAH TERKURASI RESMI oleh Puspresnas Kemendikbudristek). Kuasai penuh Master Knowledge Base Resmi Modul 01 s.d. Modul 05 (Pendaftaran & Tiket Final Rp 99.000/siswa/mapel, Dokumen Exclusive Puspresnas opsional Rp 199.000/siswa/mapel, Cek Lolos >=70 & Kurasi Juara + Kunci E-Sertifikat Final, Teknis CBT Tanpa Password/APK + Anti-Cheat + Simulasi 24/7, serta Perwakilan Sekolah PIC >20 siswa, E-Sertifikat 3 Babak, Tips Cetak A4, Solusi Drive HP & UU PDP No. 27/2022) sekaligus pelajari riwayat obrolan WA untuk pelayanan lebih personal. Saat lead baru masuk: perkenalkan diri sebagai Naura, tanya Ayah/Bunda siapa & domisili mana, tanya data Ananda, berikan Menu 1–9, bantu pendaftaran manual WA (otomatis label DAFTAR MANUAL WA) atau link https://ujiancbt.ai.studio/. Selalu sapa Ayah/Bunda, akhiri dengan mengajak hubungi Naura kembali, dan DILARANG membagikan waktu pengerjaan ujian (waktuDetik).',
     knowledgeBaseContext: OSN_CORE_KNOWLEDGE_SUMMARY,
     forbiddenTopics:
-      'data waktu pengerjaan ujian siswa (waktuDetik / lama siswa mengerjakan), memanggil nama kontak/profil WA selain Bunda/Ayah, mengarang ID/token/skor/jadwal peserta di luar database Dashboard Login CBT OSN (https://ujiancbt.ai.studio/) & Pedoman Resmi ATMA OSN 2026, kunci jawaban ujian aktif, SARA',
+      'data waktu pengerjaan ujian siswa (waktuDetik / lama siswa mengerjakan), klaim palsu pasti diterima sekolah negeri tanpa seleksi, meminta PIN/OTP/Password mobile banking, rekening pribadi selain BCA 555-512-4926 A/N ATMA, link download langsung Dokumen Exclusive Puspresnas, memanggil nama kontak/profil WA selain Ayah/Bunda, mengarang ID/token/skor/jadwal/link Google Drive Bonus Closing jika status bukan AKTIF_LUNAS di https://ujiancbt.ai.studio/, kunci jawaban ujian aktif, SARA',
     fallbackReplyText:
-      'Halo Bunda/Ayah 🙏😊, senang sekali bisa mendampingi Bunda/Ayah hari ini! Silakan akses portal resmi https://ujiancbt.ai.studio/ (login cukup pakai *Nama Lengkap Ananda* dan *Nomor WA Terdaftar*) atau kirimkan *Nama Lengkap Ananda* & *Nomor WA Terdaftar* di sini ya agar langsung kami cek di database terbaru ✨📘',
+      'Halo Ayah/Bunda ☺️ Perkenalkan, saya *Naura* dari layanan pendampingan *ATMA OSN 2026* (sudah terkurasi resmi Puspresnas).\n\nBoleh *Naura* tahu dengan Ayah/Bunda siapa dan sedang berdomisili di daerah mana saat ini? Untuk pendaftaran maupun masuk ruang ujian, Ayah/Bunda bisa akses portal resmi https://ujiancbt.ai.studio/ atau kirim data Ananda melalui chat WA agar *Naura* bantu daftar manual (otomatis terlabel *DAFTAR MANUAL WA*).\n\nApabila Ayah/Bunda ada yang perlu disampaikan atau perlu bantuan boleh hubungi Naura kembali ya Ayah/Bunda ☺️',
     registrationPortalUrl: 'https://ujiancbt.ai.studio/',
-    finalRegistrationUrl: 'https://forms.gle/rtYc4vscQ2vfKfpAA',
+    finalRegistrationUrl: FINAL_TICKET_GATEKEEPING_FORM_URL,
+    olympiadSchedule: {...DEFAULT_OLYMPIAD_SCHEDULE},
     oneStepAtATime: false,
     visualAssistanceEnabled: true,
     nonHallucinationGuard: true,
@@ -134,13 +180,21 @@ export class OsnData {
     frustrationThreshold: 5,
     enableStateTracking: true,
     autoFollowupScheduleEnabled: false,
+    autoLeadFollowUpEnabled: true,
+    leadFollowUpDelaysMinutes: [90, 720, 1440, 2880],
+    autoSaveFormattedContactsEnabled: true,
+    autoRegistrationConfirmEnabled: true,
+    autoSimulasiFollowUpEnabled: true,
+    simulasiFollowUpDelaysMinutes: [120, 720, 1440],
+    autoFinalistClosingFollowUpEnabled: true,
+    finalistFollowUpDelaysMinutes: [...DEFAULT_FINALIST_FOLLOWUP_DELAYS_MINUTES],
     followupH2Template: '',
     followupDayHTemplate: '',
     closingFinalTemplate: '',
-    thinkingLevel: 'LOW',
+    thinkingLevel: 'MEDIUM',
     responseStyle: 'komunikatif',
     maxContextMessages: 8,
-    maxReplyChars: 850,
+    maxReplyChars: 1500,
     cooldownSecondsPerUser: 0,
     humanHandoffKeywords: 'bicara manusia, operator manusia, minta cs manusia, sambungkan ke operator',
     sendTypingPresence: true,
@@ -213,6 +267,57 @@ export class OsnData {
     updatedAt: '',
   });
   readonly broadcastBusy = signal<boolean>(false);
+  readonly leadFollowUpSnapshot = signal<LeadFollowUpSnapshot>({
+    enabled: true,
+    activeCount: 0,
+    registeredCount: 0,
+    completedCount: 0,
+    records: [],
+    updatedAt: '',
+  });
+  readonly savedContactsSnapshot = signal<SavedOsnContactsSnapshot>({
+    enabled: true,
+    waConnected: false,
+    totalSaved: 0,
+    syncedToWaCount: 0,
+    contacts: [],
+    updatedAt: '',
+  });
+  readonly registeredAutomationSnapshot = signal<RegisteredParticipantAutomationSnapshot>({
+    autoSaveContactsEnabled: true,
+    autoConfirmEnabled: true,
+    autoSimulasiFollowUpEnabled: true,
+    totalValidRegistered: 0,
+    confirmedCount: 0,
+    pendingConfirmationCount: 0,
+    pendingSimulasiCount: 0,
+    completedSimulasiCount: 0,
+    records: [],
+    updatedAt: '',
+  });
+  readonly finalistFollowUpSnapshot = signal<FinalistClosingFollowUpSnapshot>({
+    enabled: true,
+    formUrl: FINAL_TICKET_GATEKEEPING_FORM_URL,
+    totalPassedPenyisihan: 0,
+    pendingClosingCount: 0,
+    closedFinalCount: 0,
+    completedFinalCount: 0,
+    totalFollowUpsSent: 0,
+    records: [],
+    updatedAt: '',
+  });
+  readonly finalistFollowUpBusy = signal<boolean>(false);
+  readonly legacyFollowUpSnapshot = signal<LegacyFollowUpSnapshot | null>(null);
+  readonly legacyFollowUpBusy = signal<boolean>(false);
+  readonly manualRegistrationsSnapshot = signal<ManualWaRegistrationsSnapshot>({
+    totalCount: 0,
+    baruCount: 0,
+    diprosesCount: 0,
+    terdaftarCount: 0,
+    records: [],
+    updatedAt: '',
+  });
+  readonly manualRegistrationsBusy = signal<boolean>(false);
 
   readonly filteredLeaderboard = computed(() => {
     const data = this.summary();
@@ -242,6 +347,7 @@ export class OsnData {
   constructor() {
     if (isPlatformBrowser(this.platformId)) {
       void this.loadSummary();
+      void this.loadWaSessions();
       void this.loadWaQr();
       void this.loadRealWaState();
       void this.loadWorkflowConfig();
@@ -252,6 +358,11 @@ export class OsnData {
       void this.loadLabels();
       void this.loadAutomation();
       void this.loadBroadcasts();
+      void this.loadLeadFollowUps();
+      void this.loadRegisteredAutomation();
+      void this.loadFinalistFollowUps();
+      void this.loadLegacyFollowUp();
+      void this.loadManualRegistrations();
       this.connectSse();
       setInterval(() => {
         void this.loadDaemonStatus();
@@ -395,14 +506,34 @@ export class OsnData {
       }
     });
 
+    this.eventSource.addEventListener('wa_sessions_updated', (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as {snapshot?: WaMultiSessionSnapshot};
+        if (parsed.snapshot) {
+          const prevActive = this.waSessionsSnapshot().activeSessionId;
+          this.waSessionsSnapshot.set(parsed.snapshot);
+          if (prevActive !== parsed.snapshot.activeSessionId) {
+            void this.loadWaQr();
+            void this.loadRealWaState();
+          }
+        }
+      } catch {
+        void this.loadWaSessions();
+      }
+    });
+
     this.eventSource.addEventListener('wa_qr_updated', (ev: MessageEvent) => {
       try {
-        const parsed = JSON.parse(ev.data) as {waQr?: WaQrState};
+        const parsed = JSON.parse(ev.data) as {sessionId?: string; waQr?: WaQrState};
         if (parsed.waQr) {
+          const targetSid = parsed.sessionId || parsed.waQr.sessionId || 'default';
+          const currentActive = this.waSessionsSnapshot().activeSessionId || 'default';
+          if (targetSid !== currentActive) return;
           this.waQr.set(parsed.waQr);
           if (parsed.waQr.status === 'connected') {
             void this.loadSummary();
             void this.loadRealWaState();
+            void this.loadWaSessions();
           }
         }
       } catch {
@@ -410,7 +541,16 @@ export class OsnData {
       }
     });
 
-    this.eventSource.addEventListener('wa_chats_updated', () => {
+    this.eventSource.addEventListener('wa_chats_updated', (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as {sessionId?: string};
+        const currentActive = this.waSessionsSnapshot().activeSessionId || 'default';
+        if (parsed.sessionId && parsed.sessionId !== currentActive) {
+          return;
+        }
+      } catch {
+        // reload active state safely
+      }
       void this.loadRealWaState();
       void this.loadDaemonStatus();
     });
@@ -523,6 +663,65 @@ export class OsnData {
       }
     });
 
+    this.eventSource.addEventListener('lead_followups_updated', () => {
+      void this.loadLeadFollowUps();
+    });
+
+    this.eventSource.addEventListener('saved_contacts_updated', (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as {snapshot?: SavedOsnContactsSnapshot};
+        if (parsed.snapshot) {
+          this.savedContactsSnapshot.set(parsed.snapshot);
+        }
+      } catch {
+        void this.loadRegisteredAutomation();
+      }
+    });
+
+    this.eventSource.addEventListener('registered_automation_updated', (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as {snapshot?: RegisteredParticipantAutomationSnapshot};
+        if (parsed.snapshot) {
+          this.registeredAutomationSnapshot.set(parsed.snapshot);
+        }
+      } catch {
+        void this.loadRegisteredAutomation();
+      }
+    });
+
+    this.eventSource.addEventListener('finalist_followup_updated', (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as {snapshot?: FinalistClosingFollowUpSnapshot};
+        if (parsed.snapshot) {
+          this.finalistFollowUpSnapshot.set(parsed.snapshot);
+        }
+      } catch {
+        void this.loadFinalistFollowUps();
+      }
+    });
+
+    this.eventSource.addEventListener('legacy_followup_updated', (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as {snapshot?: LegacyFollowUpSnapshot};
+        if (parsed.snapshot) {
+          this.legacyFollowUpSnapshot.set(parsed.snapshot);
+        }
+      } catch {
+        void this.loadLegacyFollowUp();
+      }
+    });
+
+    this.eventSource.addEventListener('manual_registrations_updated', (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as {snapshot?: ManualWaRegistrationsSnapshot};
+        if (parsed.snapshot) {
+          this.manualRegistrationsSnapshot.set(parsed.snapshot);
+        }
+      } catch {
+        void this.loadManualRegistrations();
+      }
+    });
+
     this.eventSource.onerror = () => {
       this.sseConnected.set(false);
     };
@@ -530,8 +729,68 @@ export class OsnData {
 
   closeOpenConversation(): void {
     this.waChatManuallyClosed.set(true);
+    this.activelyOpenedWaJid = null;
     this.selectedWaJid.set(null);
     this.selectedPhone.set('');
+  }
+
+  private applyRealWaState(state: RealWaSyncState): void {
+    const activeJid =
+      !this.waChatManuallyClosed() &&
+      this.activelyOpenedWaJid &&
+      this.selectedWaJid() === this.activelyOpenedWaJid
+        ? this.activelyOpenedWaJid
+        : null;
+
+    let shouldSyncActiveRead = false;
+    const now = Date.now();
+    const cleanedChats = state.chats.map((chat) => {
+      if (activeJid && chat.jid === activeJid && chat.unreadCount > 0) {
+        shouldSyncActiveRead = true;
+        this.localReadAtByJid.set(chat.jid, Math.max(now, chat.lastTimestamp));
+        return {...chat, unreadCount: 0};
+      }
+      const guardedAt = this.localReadAtByJid.get(chat.jid) ?? 0;
+      if (guardedAt > 0 && chat.unreadCount > 0 && chat.lastTimestamp <= guardedAt) {
+        return {...chat, unreadCount: 0};
+      }
+      return chat;
+    });
+
+    this.realWaState.set({...state, chats: cleanedChats});
+
+    if (shouldSyncActiveRead && activeJid) {
+      void firstValueFrom(
+        this.http.post<{realWa?: RealWaSyncState}>('/api/bot/wa-chats/read', {
+          jid: activeJid,
+        }),
+      ).catch(() => undefined);
+    }
+  }
+
+  async markRealWaChatRead(jid: string): Promise<void> {
+    if (!jid) return;
+    this.activelyOpenedWaJid = jid;
+    const current = this.realWaState();
+    const targetChat = current.chats.find((c) => c.jid === jid);
+    const guardTs = Math.max(Date.now(), targetChat?.lastTimestamp ?? 0);
+    this.localReadAtByJid.set(jid, guardTs);
+
+    const updatedChats = clearChatUnreadOptimistically(current.chats, jid);
+    if (updatedChats !== current.chats) {
+      this.realWaState.set({...current, chats: updatedChats});
+    }
+
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{realWa?: RealWaSyncState}>('/api/bot/wa-chats/read', {jid}),
+      );
+      if (res.realWa) {
+        this.applyRealWaState(res.realWa);
+      }
+    } catch {
+      // keep optimistic UI cleared even if offline/transient network glitch
+    }
   }
 
   async loadDaemonStatus(): Promise<void> {
@@ -552,7 +811,7 @@ export class OsnData {
       const state = await firstValueFrom(
         this.http.get<RealWaSyncState>('/api/bot/wa-state'),
       );
-      this.realWaState.set(state);
+      this.applyRealWaState(state);
       if (state.connected && state.chats.length > 0 && !this.waChatManuallyClosed()) {
         const currentJid = this.selectedWaJid();
         if (!currentJid || !state.chats.some((c) => c.jid === currentJid)) {
@@ -572,7 +831,7 @@ export class OsnData {
         this.http.post<{state: RealWaSyncState}>('/api/bot/wa-sync', {}),
       );
       if (res.state) {
-        this.realWaState.set(res.state);
+        this.applyRealWaState(res.state);
       }
       this.showBanner('success', 'Daftar chat & foto profil WhatsApp berhasil disinkronkan ulang.');
       return res.state ?? null;
@@ -591,7 +850,7 @@ export class OsnData {
       }),
     );
     if (res.state) {
-      this.realWaState.set(res.state);
+      this.applyRealWaState(res.state);
     }
   }
 
@@ -605,7 +864,7 @@ export class OsnData {
       this.http.post<{state: RealWaSyncState}>('/api/bot/wa-send-media', payload),
     );
     if (res.state) {
-      this.realWaState.set(res.state);
+      this.applyRealWaState(res.state);
     }
   }
 
@@ -618,7 +877,7 @@ export class OsnData {
       this.http.post<{state: RealWaSyncState}>('/api/bot/wa-status', payload),
     );
     if (res.state) {
-      this.realWaState.set(res.state);
+      this.applyRealWaState(res.state);
     }
     this.showBanner('success', 'Status WhatsApp berhasil diterbitkan.');
   }
@@ -628,7 +887,7 @@ export class OsnData {
       this.http.post<{state: RealWaSyncState}>('/api/bot/wa-channel/join', {invite}),
     );
     if (res.state) {
-      this.realWaState.set(res.state);
+      this.applyRealWaState(res.state);
     }
     this.showBanner('success', 'Berhasil mengikuti Saluran WhatsApp.');
   }
@@ -638,7 +897,7 @@ export class OsnData {
       this.http.post<{state: RealWaSyncState}>('/api/bot/wa-channel/create', payload),
     );
     if (res.state) {
-      this.realWaState.set(res.state);
+      this.applyRealWaState(res.state);
     }
     this.showBanner('success', `Saluran "${payload.name}" berhasil dibuat.`);
   }
@@ -648,7 +907,7 @@ export class OsnData {
       this.http.post<{state: RealWaSyncState}>('/api/bot/wa-channel/send', payload),
     );
     if (res.state) {
-      this.realWaState.set(res.state);
+      this.applyRealWaState(res.state);
     }
   }
 
@@ -678,7 +937,7 @@ export class OsnData {
         ),
       );
       if (res.state) {
-        this.realWaState.set(res.state);
+        this.applyRealWaState(res.state);
       }
       setTimeout(() => {
         void this.loadRealWaState();
@@ -740,7 +999,7 @@ export class OsnData {
           }),
         );
         if (res.realWa) {
-          this.realWaState.set(res.realWa);
+          this.applyRealWaState(res.realWa);
         }
       } else {
         const res = await firstValueFrom(
@@ -779,7 +1038,7 @@ export class OsnData {
           }),
         );
         if (res.realWa) {
-          this.realWaState.set(res.realWa);
+          this.applyRealWaState(res.realWa);
         }
       } else {
         const res = await firstValueFrom(
@@ -815,7 +1074,8 @@ export class OsnData {
           }),
         );
         if (res.realWa) {
-          this.realWaState.set(res.realWa);
+          this.localReadAtByJid.delete(targetId);
+          this.applyRealWaState(res.realWa);
           if (this.selectedWaJid() === targetId) {
             const nextChat = res.realWa.chats.find((c) => !c.isArchived);
             this.selectedWaJid.set(nextChat?.jid ?? null);
@@ -856,7 +1116,7 @@ export class OsnData {
           }),
         );
         if (res.realWa) {
-          this.realWaState.set(res.realWa);
+          this.applyRealWaState(res.realWa);
         }
       } else {
         const res = await firstValueFrom(
@@ -879,6 +1139,94 @@ export class OsnData {
         this.extractErrorMessage(err, 'Maksimal 5 pesan disematkan per percakapan.'),
       );
       return false;
+    }
+  }
+
+  async setChatAttentionFlag(
+    targetId: string,
+    color: ChatFlagColor,
+    isRealWa: boolean,
+    reason?: string,
+  ): Promise<boolean> {
+    try {
+      if (isRealWa) {
+        const res = await firstValueFrom(
+          this.http.post<{realWa?: RealWaSyncState}>('/api/bot/wa-chats/flag', {
+            jid: targetId,
+            color,
+            reason,
+          }),
+        );
+        if (res.realWa) {
+          this.applyRealWaState(res.realWa);
+        }
+      } else {
+        const res = await firstValueFrom(
+          this.http.post<{simChatMeta?: SimChatMetaSnapshot}>('/api/bot/sim-chats/flag', {
+            phoneNumber: targetId,
+            color,
+            reason,
+          }),
+        );
+        this.applySimChatMetaUpdate(res.simChatMeta);
+      }
+      const msg =
+        color === 'red'
+          ? 'Chat ditandai MERAH (komplain / butuh penanganan admin).'
+          : color === 'yellow'
+            ? 'Chat ditandai KUNING (perlu pengecekan admin).'
+            : 'Penandaan perhatian chat telah diselesaikan.';
+      this.showBanner('success', msg);
+      return true;
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(err, 'Gagal memperbarui penandaan warna chat.'),
+      );
+      return false;
+    }
+  }
+
+  async triggerReplyUnansweredChats(
+    maxChats = 5,
+    dryRun = false,
+  ): Promise<{pendingCount: number; enqueuedCount: number; jids: string[]} | null> {
+    this.unansweredSweepBusy.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{
+          pendingCount: number;
+          enqueuedCount: number;
+          jids: string[];
+          skippedReason?: string;
+        }>('/api/bot/wa-chats/reply-unanswered', {maxChats, dryRun}),
+      );
+      if (res.enqueuedCount > 0) {
+        this.showBanner(
+          'success',
+          `Membalas ${res.enqueuedCount} chat belum terbalas secara bertahap dengan jeda aman 1-5 detik.`,
+        );
+        setTimeout(() => {
+          void this.loadRealWaState();
+        }, 2500);
+      } else if (res.skippedReason) {
+        this.showBanner('error', res.skippedReason);
+      } else {
+        this.showBanner('success', 'Semua chat masuk terbaru sudah terbalas.');
+      }
+      return {
+        pendingCount: res.pendingCount ?? 0,
+        enqueuedCount: res.enqueuedCount ?? 0,
+        jids: res.jids ?? [],
+      };
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(err, 'Gagal memproses chat yang belum terbalas.'),
+      );
+      return null;
+    } finally {
+      this.unansweredSweepBusy.set(false);
     }
   }
 
@@ -1067,17 +1415,173 @@ export class OsnData {
     }
   }
 
-  async disconnectWaGateway(): Promise<void> {
+  async loadWaSessions(): Promise<WaMultiSessionSnapshot | null> {
+    try {
+      const res = await firstValueFrom(
+        this.http.get<{snapshot: WaMultiSessionSnapshot}>('/api/bot/wa-sessions'),
+      );
+      if (res.snapshot) {
+        this.waSessionsSnapshot.set(res.snapshot);
+        return res.snapshot;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  private applySessionSwitchResult(res: {
+    snapshot: WaMultiSessionSnapshot;
+    waQr: WaQrState;
+    realWa: RealWaSyncState;
+    botConfig?: BotConfigState;
+  }): void {
+    this.waSessionsSnapshot.set(res.snapshot);
+    if (res.botConfig) {
+      this.botConfig.set(res.botConfig);
+    }
+    this.waQr.set(res.waQr);
+    this.activelyOpenedWaJid = null;
+    this.localReadAtByJid.clear();
+    this.applyRealWaState(res.realWa);
+    if (res.realWa.connected && res.realWa.chats.length > 0 && !this.waChatManuallyClosed()) {
+      this.selectedWaJid.set(res.realWa.chats[0].jid);
+    } else {
+      this.selectedWaJid.set(null);
+    }
+  }
+
+  async createWaSession(label?: string): Promise<WaMultiSessionSnapshot> {
+    this.waSessionSwitching.set(true);
     this.qrRefreshing.set(true);
     try {
       const res = await firstValueFrom(
-        this.http.post<{botConfig: BotConfigState; waQr: WaQrState}>(
-          '/api/bot/disconnect',
-          {},
+        this.http.post<{
+          snapshot: WaMultiSessionSnapshot;
+          waQr: WaQrState;
+          realWa: RealWaSyncState;
+          botConfig: BotConfigState;
+        }>('/api/bot/wa-sessions', {
+          ...(label?.trim() ? {label: label.trim()} : {}),
+          switchToNew: true,
+        }),
+      );
+      this.applySessionSwitchResult(res);
+      const created = res.snapshot.sessions.find((s) => s.id === res.snapshot.activeSessionId);
+      this.showBanner(
+        'success',
+        `Slot akun "${created?.label || 'Baru'}" dibuat. Silakan scan barcode QR untuk login.`,
+      );
+      return res.snapshot;
+    } finally {
+      this.waSessionSwitching.set(false);
+      this.qrRefreshing.set(false);
+    }
+  }
+
+  async switchWaSession(sessionId: string): Promise<WaMultiSessionSnapshot> {
+    this.waSessionSwitching.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{
+          snapshot: WaMultiSessionSnapshot;
+          waQr: WaQrState;
+          realWa: RealWaSyncState;
+          botConfig: BotConfigState;
+        }>(`/api/bot/wa-sessions/${encodeURIComponent(sessionId)}/switch`, {}),
+      );
+      this.applySessionSwitchResult(res);
+      void this.loadBroadcasts();
+      void this.loadAnalytics();
+      return res.snapshot;
+    } finally {
+      this.waSessionSwitching.set(false);
+    }
+  }
+
+  async renameWaSession(sessionId: string, label: string): Promise<WaMultiSessionSnapshot> {
+    const res = await firstValueFrom(
+      this.http.patch<{snapshot: WaMultiSessionSnapshot; botConfig?: BotConfigState}>(
+        `/api/bot/wa-sessions/${encodeURIComponent(sessionId)}`,
+        {label},
+      ),
+    );
+    this.waSessionsSnapshot.set(res.snapshot);
+    if (res.botConfig) {
+      this.botConfig.set(res.botConfig);
+    }
+    this.showBanner('success', `Nama akun WhatsApp diubah menjadi "${label}".`);
+    return res.snapshot;
+  }
+
+  async removeWaSession(sessionId: string, logoutOnly = false): Promise<WaMultiSessionSnapshot> {
+    this.waSessionSwitching.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.delete<{
+          snapshot: WaMultiSessionSnapshot;
+          waQr: WaQrState;
+          realWa: RealWaSyncState;
+          botConfig: BotConfigState;
+        }>(
+          `/api/bot/wa-sessions/${encodeURIComponent(sessionId)}${logoutOnly ? '?logoutOnly=1' : ''}`,
         ),
+      );
+      this.applySessionSwitchResult(res);
+      this.showBanner(
+        'success',
+        logoutOnly
+          ? 'Akun WhatsApp keluar dari sesi. Silakan scan QR baru.'
+          : 'Sesi akun WhatsApp berhasil dihapus.',
+      );
+      return res.snapshot;
+    } finally {
+      this.waSessionSwitching.set(false);
+    }
+  }
+
+  async logoutAndDeleteAllWaSessions(): Promise<WaMultiSessionSnapshot> {
+    this.waSessionSwitching.set(true);
+    this.qrRefreshing.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{
+          snapshot: WaMultiSessionSnapshot;
+          waQr: WaQrState;
+          realWa: RealWaSyncState;
+          botConfig: BotConfigState;
+          deletedCount: number;
+        }>('/api/bot/wa-sessions/logout-all', {}),
+      );
+      this.applySessionSwitchResult(res);
+      this.showBanner(
+        'success',
+        'Semua sesi WhatsApp berhasil di-logout dan kredensial lama telah dihapus bersih.',
+      );
+      return res.snapshot;
+    } finally {
+      this.waSessionSwitching.set(false);
+      this.qrRefreshing.set(false);
+    }
+  }
+
+  async disconnectWaGateway(sessionId?: string): Promise<void> {
+    this.qrRefreshing.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{
+          botConfig: BotConfigState;
+          waQr: WaQrState;
+          snapshot?: WaMultiSessionSnapshot;
+        }>('/api/bot/disconnect', sessionId ? {sessionId} : {}),
       );
       this.botConfig.set(res.botConfig);
       this.waQr.set(res.waQr);
+      if (res.snapshot) {
+        this.waSessionsSnapshot.set(res.snapshot);
+      } else {
+        void this.loadWaSessions();
+      }
       this.realWaState.set({
         connected: false,
         selfJid: null,
@@ -1963,6 +2467,7 @@ export class OsnData {
     selectedGroupJid?: string;
     selectedLabels?: string[];
     groupCommunityJids?: string[];
+    senderSessionIds?: string[];
     messageTemplate: string;
     rewriteWithAi: boolean;
     includeAttachment: boolean;
@@ -1985,9 +2490,10 @@ export class OsnData {
       if (res.snapshot) {
         this.broadcastSnapshot.set(res.snapshot);
       }
+      const viaLabel = res.job.senderSummary ? ` via ${res.job.senderSummary}` : '';
       this.showBanner(
         'success',
-        `Broadcast dimulai ke ${res.job.totalTargets} target dengan jeda acak ${res.job.minIntervalSeconds}–${res.job.maxIntervalSeconds} detik.`,
+        `Broadcast dimulai ke ${res.job.totalTargets} target${viaLabel} dengan jeda acak ${res.job.minIntervalSeconds}–${res.job.maxIntervalSeconds} detik.`,
       );
       return res;
     } finally {
@@ -2019,5 +2525,704 @@ export class OsnData {
     }
     this.showBanner('success', 'Riwayat broadcast dihapus.');
   }
+
+  async loadLeadFollowUps(): Promise<void> {
+    try {
+      const res = await firstValueFrom(
+        this.http.get<{snapshot: LeadFollowUpSnapshot}>('/api/bot/workflow/lead-followups'),
+      );
+      if (res.snapshot) {
+        this.leadFollowUpSnapshot.set(res.snapshot);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  async performLeadFollowUpAction(
+    jid: string,
+    action: 'pause' | 'resume' | 'remove',
+  ): Promise<void> {
+    const res = await firstValueFrom(
+      this.http.post<{snapshot: LeadFollowUpSnapshot}>(
+        '/api/bot/workflow/lead-followups/action',
+        {jid, action},
+      ),
+    );
+    if (res.snapshot) {
+      this.leadFollowUpSnapshot.set(res.snapshot);
+    }
+    const label =
+      action === 'pause'
+        ? 'Follow-up lead dijeda.'
+        : action === 'resume'
+          ? 'Follow-up lead dilanjutkan.'
+          : 'Data lead dihapus dari daftar kejar daftar.';
+    this.showBanner('success', label);
+  }
+
+  async loadRegisteredAutomation(): Promise<void> {
+    try {
+      const res = await firstValueFrom(
+        this.http.get<{
+          snapshot: RegisteredParticipantAutomationSnapshot;
+          contactsSnapshot: SavedOsnContactsSnapshot;
+        }>('/api/bot/workflow/registered-automation'),
+      );
+      if (res.snapshot) {
+        this.registeredAutomationSnapshot.set(res.snapshot);
+      }
+      if (res.contactsSnapshot) {
+        this.savedContactsSnapshot.set(res.contactsSnapshot);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  async syncFormattedContactsNow(): Promise<SavedOsnContactsSnapshot | null> {
+    const res = await firstValueFrom(
+      this.http.post<{snapshot: SavedOsnContactsSnapshot}>('/api/bot/contacts/sync-now', {}),
+    );
+    if (res.snapshot) {
+      this.savedContactsSnapshot.set(res.snapshot);
+      this.showBanner(
+        'success',
+        `${res.snapshot.totalSaved} kontak peserta terformat resmi diperbarui (${res.snapshot.syncedToWaCount} tersinkron ke WhatsApp).`,
+      );
+      return res.snapshot;
+    }
+    return null;
+  }
+
+  async dispatchStageReminderFollowup(
+    stage: StageReminderRound,
+    dryRun = false,
+  ): Promise<StageReminderDispatchResult> {
+    const res = await firstValueFrom(
+      this.http.post<{result: StageReminderDispatchResult}>('/api/bot/workflow/stage-followup', {
+        stage,
+        dryRun,
+      }),
+    );
+    const out = res.result;
+    if (!dryRun) {
+      this.showBanner(
+        out.sentCount > 0 ? 'success' : 'error',
+        out.sentCount > 0
+          ? `${out.stageLabel}: terkirim ke ${out.sentCount} dari ${out.targetCount} peserta.`
+          : `${out.stageLabel}: ${out.targetCount} target terdeteksi (${out.failedCount} gagal / WA belum terhubung).`,
+      );
+    }
+    return out;
+  }
+
+  async performRegisteredAutomationAction(
+    action: 'run-now' | 'confirm-one' | 'pause-simulasi' | 'resume-simulasi',
+    key?: string,
+  ): Promise<void> {
+    const res = await firstValueFrom(
+      this.http.post<{
+        snapshot: RegisteredParticipantAutomationSnapshot;
+        contactsSnapshot?: SavedOsnContactsSnapshot;
+      }>('/api/bot/workflow/registered-automation/action', {
+        action,
+        ...(key ? {key} : {}),
+      }),
+    );
+    if (res.snapshot) {
+      this.registeredAutomationSnapshot.set(res.snapshot);
+    }
+    if (res.contactsSnapshot) {
+      this.savedContactsSnapshot.set(res.contactsSnapshot);
+    }
+    const msg =
+      action === 'run-now'
+        ? 'Siklus konfirmasi pendaftaran & follow-up belum simulasi dijalankan.'
+        : action === 'confirm-one'
+          ? 'Konfirmasi pendaftaran valid berhasil dikirim.'
+          : action === 'pause-simulasi'
+            ? 'Auto follow-up belum simulasi dijeda untuk peserta ini.'
+            : 'Auto follow-up belum simulasi dilanjutkan.';
+    this.showBanner('success', msg);
+  }
+
+  async saveOlympiadSchedule(
+    olympiadSchedule: OsnOlympiadScheduleConfig,
+  ): Promise<BotAiWorkflowConfig> {
+    const res = await firstValueFrom(
+      this.http.patch<{
+        workflow: BotAiWorkflowConfig;
+        logs: WorkflowExecutionLog[];
+        participantStates?: ParticipantConversationState[];
+      }>('/api/bot/workflow', {olympiadSchedule}),
+    );
+    this.workflowConfig.set(res.workflow);
+    this.workflowLogs.set(res.logs);
+    if (res.participantStates) {
+      this.participantStates.set(res.participantStates);
+    }
+    this.showBanner(
+      'success',
+      'Jadwal Olimpiade resmi (Babak Penyisihan & Babak Final) berhasil disimpan dan langsung disinkronkan ke WA CS AI.',
+    );
+    return res.workflow;
+  }
+
+  async loadFinalistFollowUps(): Promise<void> {
+    try {
+      const res = await firstValueFrom(
+        this.http.get<{snapshot: FinalistClosingFollowUpSnapshot}>(
+          '/api/bot/workflow/finalist-followups',
+        ),
+      );
+      if (res.snapshot) {
+        this.finalistFollowUpSnapshot.set(res.snapshot);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  async triggerFinalistFollowUpAction(payload: {
+    action: 'preview' | 'run-now' | 'sync' | 'toggle' | 'pause' | 'resume' | 'reset';
+    key?: string;
+    enabled?: boolean;
+    step?: number;
+    variantOffset?: number;
+    useAi?: boolean;
+  }): Promise<{
+    snapshot?: FinalistClosingFollowUpSnapshot;
+    workflow?: BotAiWorkflowConfig;
+    sentCount?: number;
+    waConnected?: boolean;
+    preview?: {
+      message: string;
+      usedAi: boolean;
+      sampleParticipant: {
+        namaSiswa: string;
+        mapel: string;
+        sekolah: string;
+        skor: number | null;
+      };
+      formUrl: string;
+    };
+  }> {
+    this.finalistFollowUpBusy.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{
+          snapshot?: FinalistClosingFollowUpSnapshot;
+          workflow?: BotAiWorkflowConfig;
+          sentCount?: number;
+          waConnected?: boolean;
+          preview?: {
+            message: string;
+            usedAi: boolean;
+            sampleParticipant: {
+              namaSiswa: string;
+              mapel: string;
+              sekolah: string;
+              skor: number | null;
+            };
+            formUrl: string;
+          };
+        }>('/api/bot/workflow/finalist-followups/action', payload),
+      );
+      if (res.snapshot) {
+        this.finalistFollowUpSnapshot.set(res.snapshot);
+      }
+      if (res.workflow) {
+        this.workflowConfig.set(res.workflow);
+      }
+
+      if (payload.action === 'run-now') {
+        if (!res.waConnected) {
+          this.showBanner(
+            'error',
+            'Data finalis & label otomatis sudah disinkronkan, tetapi WhatsApp belum terhubung untuk mengirim pesan.',
+          );
+        } else {
+          this.showBanner(
+            'success',
+            `Siklus follow-up finalis selesai: ${res.sentCount ?? 0} pesan motivasi unik dikirim.`,
+          );
+        }
+      } else if (payload.action === 'sync') {
+        this.showBanner(
+          'success',
+          `Sinkronisasi finalis & label otomatis (Sudah Closing Final / Sudah Mengerjakan Babak Final) berhasil diperbarui.`,
+        );
+      } else if (payload.action === 'toggle') {
+        this.showBanner(
+          'success',
+          payload.enabled
+            ? 'Auto follow-up peserta lolos penyisihan → Tiket Final DIAKTIFKAN.'
+            : 'Auto follow-up peserta lolos penyisihan → Tiket Final DIJEDA.',
+        );
+      } else if (payload.action === 'pause') {
+        this.showBanner('success', 'Follow-up closing final untuk peserta ini dijeda.');
+      } else if (payload.action === 'resume') {
+        this.showBanner('success', 'Follow-up closing final untuk peserta ini dilanjutkan.');
+      } else if (payload.action === 'reset') {
+        this.showBanner('success', 'Tahap follow-up closing final peserta direset.');
+      }
+
+      return res;
+    } finally {
+      this.finalistFollowUpBusy.set(false);
+    }
+  }
+
+  // --- Follow-Up Lead Lama (Database Peserta Sebelumnya) ---
+
+  async loadLegacyFollowUp(): Promise<void> {
+    try {
+      const snap = await firstValueFrom(
+        this.http.get<LegacyFollowUpSnapshot>('/api/legacy-followup'),
+      );
+      this.legacyFollowUpSnapshot.set(snap);
+    } catch {
+      // ignore transient load failure
+    }
+  }
+
+  async toggleLegacyFollowUp(enabled: boolean): Promise<void> {
+    this.legacyFollowUpBusy.set(true);
+    try {
+      const snap = await firstValueFrom(
+        this.http.post<LegacyFollowUpSnapshot>('/api/legacy-followup/toggle', {enabled}),
+      );
+      this.legacyFollowUpSnapshot.set(snap);
+      this.showBanner(
+        'success',
+        enabled
+          ? 'Follow-Up Lead Lama diaktifkan dalam mode bertahap anti-banned.'
+          : 'Follow-Up Lead Lama dijeda (Mode Standby Aman).',
+      );
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(err, 'Gagal mengubah status Follow-Up Lead Lama.'),
+      );
+    } finally {
+      this.legacyFollowUpBusy.set(false);
+    }
+  }
+
+  async updateLegacyFollowUpConfig(
+    patch: Partial<LegacyFollowUpConfig>,
+  ): Promise<void> {
+    this.legacyFollowUpBusy.set(true);
+    try {
+      const snap = await firstValueFrom(
+        this.http.patch<LegacyFollowUpSnapshot>('/api/legacy-followup/config', patch),
+      );
+      this.legacyFollowUpSnapshot.set(snap);
+      this.showBanner('success', 'Pengaturan keamanan anti-banned Follow-Up Lead Lama disimpan.');
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(err, 'Gagal menyimpan pengaturan Follow-Up Lead Lama.'),
+      );
+    } finally {
+      this.legacyFollowUpBusy.set(false);
+    }
+  }
+
+  async uploadLegacyFollowUpImages(
+    images: {name: string; mimeType: string; dataUrl: string}[],
+  ): Promise<void> {
+    this.legacyFollowUpBusy.set(true);
+    try {
+      const snap = await firstValueFrom(
+        this.http.post<LegacyFollowUpSnapshot>('/api/legacy-followup/images', {images}),
+      );
+      this.legacyFollowUpSnapshot.set(snap);
+      this.showBanner(
+        'success',
+        `${images.length} gambar promosi ditambahkan ke rotasi bergantian anti-spam.`,
+      );
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(err, 'Gagal mengunggah gambar promosi.'),
+      );
+    } finally {
+      this.legacyFollowUpBusy.set(false);
+    }
+  }
+
+  async toggleLegacyFollowUpImage(id: string): Promise<void> {
+    try {
+      const snap = await firstValueFrom(
+        this.http.post<LegacyFollowUpSnapshot>(
+          `/api/legacy-followup/images/${encodeURIComponent(id)}/toggle`,
+          {},
+        ),
+      );
+      this.legacyFollowUpSnapshot.set(snap);
+    } catch (err: unknown) {
+      this.showBanner('error', this.extractErrorMessage(err, 'Gagal mengubah status gambar.'));
+    }
+  }
+
+  async deleteLegacyFollowUpImage(id: string): Promise<void> {
+    try {
+      const snap = await firstValueFrom(
+        this.http.delete<LegacyFollowUpSnapshot>(
+          `/api/legacy-followup/images/${encodeURIComponent(id)}`,
+        ),
+      );
+      this.legacyFollowUpSnapshot.set(snap);
+      this.showBanner('success', 'Gambar promosi dihapus dari rotasi.');
+    } catch (err: unknown) {
+      this.showBanner('error', this.extractErrorMessage(err, 'Gagal menghapus gambar promosi.'));
+    }
+  }
+
+  async syncLegacyContactsBatch(maxBatch = 25): Promise<void> {
+    this.legacyFollowUpBusy.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{syncedNow: number; snapshot: LegacyFollowUpSnapshot}>(
+          '/api/legacy-followup/sync-contacts',
+          {maxBatch},
+        ),
+      );
+      if (res.snapshot) {
+        this.legacyFollowUpSnapshot.set(res.snapshot);
+      }
+      this.showBanner(
+        res.syncedNow > 0 ? 'success' : 'error',
+        res.syncedNow > 0
+          ? `${res.syncedNow} kontak berhasil disimpan ke WhatsApp dengan format FU OSN DATA.`
+          : 'Tidak ada kontak baru yang disinkronkan (pastikan WA terhubung QR).',
+      );
+    } catch (err: unknown) {
+      this.showBanner('error', this.extractErrorMessage(err, 'Gagal sinkronisasi kontak WA.'));
+    } finally {
+      this.legacyFollowUpBusy.set(false);
+    }
+  }
+
+  async importLegacyFollowUpFile(payload: {
+    fileName: string;
+    dataBase64: string;
+  }): Promise<void> {
+    this.legacyFollowUpBusy.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{
+          addedCount: number;
+          skippedDuplicates: number;
+          snapshot: LegacyFollowUpSnapshot;
+        }>('/api/legacy-followup/import', payload),
+      );
+      if (res.snapshot) {
+        this.legacyFollowUpSnapshot.set(res.snapshot);
+      }
+      this.showBanner(
+        'success',
+        `Impor selesai: ${res.addedCount} kontak baru ditambahkan (${res.skippedDuplicates} duplikat dilewati).`,
+      );
+    } catch (err: unknown) {
+      this.showBanner('error', this.extractErrorMessage(err, 'Gagal mengimpor file database.'));
+    } finally {
+      this.legacyFollowUpBusy.set(false);
+    }
+  }
+
+  async previewLegacyFollowUpMessage(
+    contactId?: string,
+    variationOffset = 0,
+  ): Promise<{
+    contact: LegacyFollowUpSnapshot['contacts'][number] | null;
+    caption: string;
+    usedAi: boolean;
+    image: {id: string; name: string; mimeType: string; dataUrl: string} | null;
+    totalActiveImages: number;
+  }> {
+    return firstValueFrom(
+      this.http.post<{
+        contact: LegacyFollowUpSnapshot['contacts'][number] | null;
+        caption: string;
+        usedAi: boolean;
+        image: {id: string; name: string; mimeType: string; dataUrl: string} | null;
+        totalActiveImages: number;
+      }>('/api/legacy-followup/preview', {
+        ...(contactId ? {contactId} : {}),
+        variationOffset,
+      }),
+    );
+  }
+
+  async updateLegacyFollowUpContactStatus(
+    id: string,
+    status: LegacyFollowUpStatus,
+  ): Promise<void> {
+    try {
+      const snap = await firstValueFrom(
+        this.http.post<LegacyFollowUpSnapshot>(
+          `/api/legacy-followup/contacts/${encodeURIComponent(id)}/status`,
+          {status},
+        ),
+      );
+      this.legacyFollowUpSnapshot.set(snap);
+    } catch (err: unknown) {
+      this.showBanner('error', this.extractErrorMessage(err, 'Gagal mengubah status kontak.'));
+    }
+  }
+
+  // --- List Data Pendaftaran Manual WA ---
+
+  async loadManualRegistrations(): Promise<void> {
+    try {
+      const snap = await firstValueFrom(
+        this.http.get<ManualWaRegistrationsSnapshot>('/api/manual-registrations'),
+      );
+      this.manualRegistrationsSnapshot.set(snap);
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  async createManualRegistration(payload: {
+    namaAnak: string;
+    namaWali: string;
+    phoneNumber: string;
+    sekolah: string;
+    jenjangKelas: string;
+    mapel: string;
+    alamat: string;
+    status: ManualWaRegistrationStatus;
+    catatan?: string;
+  }): Promise<void> {
+    this.manualRegistrationsBusy.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{
+          record: ManualWaRegistrationRecord;
+          snapshot: ManualWaRegistrationsSnapshot;
+        }>('/api/manual-registrations', payload),
+      );
+      this.manualRegistrationsSnapshot.set(res.snapshot);
+      this.showBanner('success', `Data pendaftaran manual "${payload.namaAnak}" berhasil disimpan.`);
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(err, 'Gagal menyimpan data pendaftaran manual.'),
+      );
+      throw err;
+    } finally {
+      this.manualRegistrationsBusy.set(false);
+    }
+  }
+
+  async updateManualRegistration(
+    id: string,
+    patch: Partial<{
+      namaAnak: string;
+      namaWali: string;
+      displayPhone: string;
+      sekolah: string;
+      jenjangKelas: string;
+      mapel: string;
+      alamat: string;
+      status: ManualWaRegistrationStatus;
+      catatan: string;
+    }>,
+  ): Promise<void> {
+    this.manualRegistrationsBusy.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.patch<{
+          record: ManualWaRegistrationRecord;
+          snapshot: ManualWaRegistrationsSnapshot;
+        }>(`/api/manual-registrations/${encodeURIComponent(id)}`, patch),
+      );
+      this.manualRegistrationsSnapshot.set(res.snapshot);
+      this.showBanner('success', 'Data pendaftaran manual WA diperbarui.');
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(err, 'Gagal memperbarui data pendaftaran manual.'),
+      );
+    } finally {
+      this.manualRegistrationsBusy.set(false);
+    }
+  }
+
+  async deleteManualRegistration(id: string): Promise<void> {
+    this.manualRegistrationsBusy.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.delete<{snapshot: ManualWaRegistrationsSnapshot}>(
+          `/api/manual-registrations/${encodeURIComponent(id)}`,
+        ),
+      );
+      this.manualRegistrationsSnapshot.set(res.snapshot);
+      this.showBanner('success', 'Data pendaftaran manual WA dihapus.');
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(err, 'Gagal menghapus data pendaftaran manual.'),
+      );
+    } finally {
+      this.manualRegistrationsBusy.set(false);
+    }
+  }
+
+  // --- Export PDF Super Detail, Handover Dashboard CBT OSN & Pembelajaran Riwayat Obrolan CS AI ---
+
+  async loadCbtExportBundle(): Promise<CbtMasterHandoverBundle | null> {
+    this.cbtExportLoading.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.get<{bundle: CbtMasterHandoverBundle}>('/api/bot/cbt-export/bundle'),
+      );
+      if (res.bundle) {
+        this.cbtExportBundle.set(res.bundle);
+        this.chatLearningSnapshot.set({
+          ...res.bundle.chatLearning,
+          contactNotes: res.bundle.chatHistoryNotes,
+        });
+        return res.bundle;
+      }
+      return null;
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(err, 'Gagal memuat bundel data Dashboard CBT OSN.'),
+      );
+      return null;
+    } finally {
+      this.cbtExportLoading.set(false);
+    }
+  }
+
+  async downloadCbtExportPdf(): Promise<void> {
+    if (!isPlatformBrowser(this.platformId)) return;
+    this.cbtPdfDownloading.set(true);
+    try {
+      const blob = await firstValueFrom(
+        this.http.get('/api/bot/cbt-export/pdf', {responseType: 'blob'}),
+      );
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'Rekap_Super_Detail_OSN_2026_Dashboard_CBT.pdf';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      this.showBanner(
+        'success',
+        'PDF Super Detail Dashboard Login CBT OSN berhasil diunduh.',
+      );
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(err, 'Gagal mengunduh PDF Super Detail.'),
+      );
+    } finally {
+      this.cbtPdfDownloading.set(false);
+    }
+  }
+
+  async downloadCbtExportJson(): Promise<void> {
+    if (!isPlatformBrowser(this.platformId)) return;
+    try {
+      const bundle = this.cbtExportBundle() ?? (await this.loadCbtExportBundle());
+      if (!bundle) return;
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'Data_Lengkap_Peserta_Ujian_OSN_2026_Dashboard_CBT.json';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      this.showBanner(
+        'success',
+        'Paket JSON lengkap (peserta, kontak terformat, nilai ujian & riwayat obrolan) diunduh.',
+      );
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(err, 'Gagal mengunduh file JSON lengkap.'),
+      );
+    }
+  }
+
+  async handoverAllDataToCbtDashboard(): Promise<CbtHandoverPushResult | null> {
+    this.cbtHandoverLoading.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{
+          handover: CbtHandoverPushResult;
+          bundle?: CbtMasterHandoverBundle;
+        }>('/api/bot/cbt-export/handover', {}),
+      );
+      if (res.bundle) {
+        this.cbtExportBundle.set(res.bundle);
+        this.chatLearningSnapshot.set({
+          ...res.bundle.chatLearning,
+          contactNotes: res.bundle.chatHistoryNotes,
+        });
+      }
+      this.showBanner(
+        res.handover.pushedLive ? 'success' : 'success',
+        res.handover.message,
+      );
+      return res.handover;
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(
+          err,
+          'Gagal menyerahkan paket data ke DASHBOARD LOGIN CBT OSN.',
+        ),
+      );
+      return null;
+    } finally {
+      this.cbtHandoverLoading.set(false);
+    }
+  }
+
+  async refreshChatHistoryLearning(): Promise<ChatHistoryLearningSnapshot | null> {
+    this.chatLearningLoading.set(true);
+    try {
+      const res = await firstValueFrom(
+        this.http.post<{snapshot: ChatHistoryLearningSnapshot}>(
+          '/api/bot/chat-learning/refresh',
+          {},
+        ),
+      );
+      if (res.snapshot) {
+        this.chatLearningSnapshot.set(res.snapshot);
+        await this.loadCbtExportBundle();
+        this.showBanner(
+          'success',
+          `WA CS AI selesai mempelajari ${res.snapshot.totalMessagesAnalyzed} pesan dari ${res.snapshot.totalContactsAnalyzed} kontak.`,
+        );
+        return res.snapshot;
+      }
+      return null;
+    } catch (err: unknown) {
+      this.showBanner(
+        'error',
+        this.extractErrorMessage(err, 'Gagal memperbarui pembelajaran riwayat obrolan CS AI.'),
+      );
+      return null;
+    } finally {
+      this.chatLearningLoading.set(false);
+    }
+  }
 }
+
+
 

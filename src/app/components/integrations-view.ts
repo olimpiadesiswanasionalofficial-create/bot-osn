@@ -24,6 +24,351 @@ import {ConfirmDialog} from './confirm-dialog';
   imports: [DatePipe, ReactiveFormsModule, MatIconModule, ConfirmDialog],
   template: `
     <div class="space-y-6">
+      <!-- MASTER EXPORT PDF SUPER DETAIL, HANDOVER DASHBOARD LOGIN CBT OSN & PEMBELAJARAN RIWAYAT OBROLAN CS AI -->
+      <section
+        class="rounded-2xl border border-slate-200 bg-white p-5"
+        data-testid="cbt-master-export-section"
+      >
+        <div class="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-base font-semibold text-slate-900">
+                Export PDF Super Detail &amp; Handover DASHBOARD LOGIN CBT OSN
+              </h2>
+              <span class="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-800">
+                KB Modul 01–05 + Memori Chat AI
+              </span>
+            </div>
+            <p class="mt-1 text-xs text-slate-500">
+              Rangkuman super detail seluruh peserta terdaftar (Sistem CBT + Manual WA), kontak tersimpan terformat resmi, hasil ujian lengkap (skor, benar/salah, grade, predikat, status lolos ≥70), serta catatan &amp; pembelajaran mendalam riwayat obrolan WA CS AI.
+            </p>
+          </div>
+          <button
+            type="button"
+            (click)="osnData.loadCbtExportBundle()"
+            [disabled]="osnData.cbtExportLoading()"
+            class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <mat-icon class="!text-[15px] !w-[15px] !h-[15px]">refresh</mat-icon>
+            <span>{{ osnData.cbtExportLoading() ? 'Memuat...' : 'Muat Ulang Data' }}</span>
+          </button>
+        </div>
+
+        @let bundle = osnData.cbtExportBundle();
+
+        <!-- 5 KPI Tiles -->
+        <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <div class="text-[11px] font-medium text-slate-500">Peserta Terdaftar</div>
+            <div class="mt-1 text-xl font-bold text-slate-900 tabular-nums" data-testid="kpi-total-registered">
+              {{ bundle?.summary?.totalRegisteredAll ?? 0 }}
+            </div>
+            <div class="mt-0.5 text-[10px] text-slate-500">
+              {{ bundle?.summary?.totalRegisteredSystem ?? 0 }} CBT · {{ bundle?.summary?.totalRegisteredManualWa ?? 0 }} Manual WA
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <div class="text-[11px] font-medium text-slate-500">Kontak Terformat Resmi</div>
+            <div class="mt-1 text-xl font-bold text-emerald-700 tabular-nums" data-testid="kpi-saved-contacts">
+              {{ bundle?.summary?.totalSavedFormattedContacts ?? 0 }}
+            </div>
+            <div class="mt-0.5 text-[10px] text-slate-500">Format resmi peserta OSN</div>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <div class="text-[11px] font-medium text-slate-500">Rekap Hasil Ujian</div>
+            <div class="mt-1 text-xl font-bold text-slate-900 tabular-nums" data-testid="kpi-exam-results">
+              {{ bundle?.summary?.totalExamResults ?? 0 }}
+            </div>
+            <div class="mt-0.5 text-[10px] text-emerald-700 font-medium">
+              {{ bundle?.summary?.totalLolosPenyisihan ?? 0 }} Lolos (≥70) · {{ bundle?.summary?.totalGagalLolosPenyisihan ?? 0 }} &lt;70
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <div class="text-[11px] font-medium text-slate-500">Catatan History Obrolan</div>
+            <div class="mt-1 text-xl font-bold text-slate-900 tabular-nums" data-testid="kpi-chat-notes">
+              {{ bundle?.summary?.totalChatHistoryContacts ?? 0 }}
+            </div>
+            <div class="mt-0.5 text-[10px] text-slate-500">
+              {{ bundle?.summary?.totalChatHistoryMessages ?? 0 }} pesan dianalisis
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <div class="text-[11px] font-medium text-slate-500">Topik Dipelajari CS AI</div>
+            <div class="mt-1 text-xl font-bold text-slate-900 tabular-nums" data-testid="kpi-learned-topics">
+              {{ bundle?.chatLearning?.topTopics?.length ?? 0 }}
+            </div>
+            <div class="mt-0.5 text-[10px] text-slate-500">Aktif di prompt Naura AI</div>
+          </div>
+        </div>
+
+        <!-- 4 Action Buttons -->
+        <div class="mt-4 flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            (click)="osnData.downloadCbtExportPdf()"
+            [disabled]="osnData.cbtPdfDownloading()"
+            data-testid="btn-download-cbt-pdf"
+            class="inline-flex h-10 items-center gap-2 rounded-xl bg-[#008069] px-4 text-xs font-semibold text-white hover:bg-[#006e5a] disabled:opacity-50"
+          >
+            <mat-icon class="!text-[18px] !w-[18px] !h-[18px]">picture_as_pdf</mat-icon>
+            <span>{{ osnData.cbtPdfDownloading() ? 'Menyusun PDF...' : 'Unduh PDF Super Detail (Dashboard CBT)' }}</span>
+          </button>
+
+          <button
+            type="button"
+            (click)="osnData.handoverAllDataToCbtDashboard()"
+            [disabled]="osnData.cbtHandoverLoading()"
+            data-testid="btn-handover-cbt-dashboard"
+            class="inline-flex h-10 items-center gap-2 rounded-xl bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            <mat-icon class="!text-[18px] !w-[18px] !h-[18px]">cloud_upload</mat-icon>
+            <span>{{ osnData.cbtHandoverLoading() ? 'Menyerahkan Data...' : 'Serahkan Semua Data ke DASHBOARD LOGIN CBT OSN' }}</span>
+          </button>
+
+          <button
+            type="button"
+            (click)="osnData.downloadCbtExportJson()"
+            data-testid="btn-download-cbt-json"
+            class="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <mat-icon class="!text-[18px] !w-[18px] !h-[18px]">download</mat-icon>
+            <span>Unduh JSON Lengkap</span>
+          </button>
+
+          <button
+            type="button"
+            (click)="osnData.refreshChatHistoryLearning()"
+            [disabled]="osnData.chatLearningLoading()"
+            data-testid="btn-refresh-chat-learning"
+            class="inline-flex h-10 items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+          >
+            <mat-icon class="!text-[18px] !w-[18px] !h-[18px]">psychology</mat-icon>
+            <span>{{ osnData.chatLearningLoading() ? 'Mempelajari Obrolan...' : 'Pelajari Semua Riwayat Obrolan' }}</span>
+          </button>
+        </div>
+
+        <!-- Last Handover Status -->
+        @if (bundle?.lastHandoverResult; as ho) {
+          <div
+            class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+            [class]="
+              ho.pushedLive
+                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                : 'border-amber-200 bg-amber-50/70 text-amber-900'
+            "
+            data-testid="cbt-handover-status"
+          >
+            <div class="flex items-center gap-2 min-w-0">
+              <mat-icon class="!text-[16px] !w-[16px] !h-[16px] shrink-0">
+                {{ ho.pushedLive ? 'verified' : 'sync_saved_locally' }}
+              </mat-icon>
+              <span>{{ ho.message }}</span>
+            </div>
+            <span class="font-mono text-[11px] opacity-80 whitespace-nowrap">
+              {{ ho.attemptedAt | date: 'dd MMM HH:mm:ss' }} · {{ ho.totalParticipantsSent }} peserta · {{ ho.totalExamResultsSent }} ujian
+            </span>
+          </div>
+        }
+
+        <!-- Preview Tabs -->
+        <div class="mt-5 border-t border-slate-100 pt-4">
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              (click)="exportPreviewTab.set('exams')"
+              class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors"
+              [class]="
+                exportPreviewTab() === 'exams'
+                  ? 'bg-slate-900 text-white'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              "
+            >
+              <mat-icon class="!text-[15px] !w-[15px] !h-[15px]">assignment_turned_in</mat-icon>
+              <span>Hasil Ujian ({{ bundle?.examResults?.length ?? 0 }})</span>
+            </button>
+            <button
+              type="button"
+              (click)="exportPreviewTab.set('registered')"
+              class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors"
+              [class]="
+                exportPreviewTab() === 'registered'
+                  ? 'bg-slate-900 text-white'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              "
+            >
+              <mat-icon class="!text-[15px] !w-[15px] !h-[15px]">groups</mat-icon>
+              <span>Peserta &amp; Kontak Resmi ({{ bundle?.registeredParticipants?.length ?? 0 }})</span>
+            </button>
+            <button
+              type="button"
+              (click)="exportPreviewTab.set('learning')"
+              class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors"
+              [class]="
+                exportPreviewTab() === 'learning'
+                  ? 'bg-slate-900 text-white'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              "
+            >
+              <mat-icon class="!text-[15px] !w-[15px] !h-[15px]">auto_awesome</mat-icon>
+              <span>Pembelajaran Riwayat Obrolan ({{ bundle?.chatHistoryNotes?.length ?? 0 }} kontak)</span>
+            </button>
+          </div>
+
+          @if (exportPreviewTab() === 'exams') {
+            <div class="mt-3 overflow-x-auto rounded-xl border border-slate-200">
+              <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
+                <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                  <tr>
+                    <th class="px-3 py-2">Peserta &amp; Sekolah</th>
+                    <th class="px-3 py-2">Mapel / Babak</th>
+                    <th class="px-3 py-2">Nilai</th>
+                    <th class="px-3 py-2">Benar/Salah</th>
+                    <th class="px-3 py-2">Status &amp; Grade</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 bg-white">
+                  @for (ex of (bundle?.examResults ?? []).slice(0, 12); track ex.idPeserta + ex.mapel + ex.babak + ex.nilaiAkhir) {
+                    <tr class="hover:bg-slate-50/60">
+                      <td class="px-3 py-2">
+                        <div class="font-semibold text-slate-900">{{ ex.namaSiswa }}</div>
+                        <div class="text-[11px] text-slate-500">{{ ex.sekolah }} · {{ ex.kategori }}</div>
+                      </td>
+                      <td class="px-3 py-2">
+                        <div class="font-medium text-slate-800">{{ ex.mapel }}</div>
+                        <div class="text-[11px] text-slate-500">{{ ex.babak }}</div>
+                      </td>
+                      <td class="px-3 py-2 font-mono text-sm font-bold tabular-nums text-slate-900">
+                        {{ ex.nilaiAkhir }}
+                      </td>
+                      <td class="px-3 py-2 font-mono text-xs text-slate-600 tabular-nums">
+                        {{ ex.benar }}B / {{ ex.salah }}S
+                      </td>
+                      <td class="px-3 py-2">
+                        <span
+                          class="inline-flex rounded-md px-2 py-0.5 text-[11px] font-semibold"
+                          [class]="
+                            ex.nilaiAkhir >= 70
+                              ? 'bg-emerald-50 text-emerald-800'
+                              : 'bg-rose-50 text-rose-700'
+                          "
+                        >
+                          {{ ex.statusKelulusan }}
+                        </span>
+                        <div class="mt-0.5 text-[10px] text-slate-500">{{ ex.gradeAkademik }}</div>
+                      </td>
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td colspan="5" class="px-3 py-4 text-center text-slate-500">
+                        Belum ada data hasil ujian yang terekam.
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+
+          @if (exportPreviewTab() === 'registered') {
+            <div class="mt-3 overflow-x-auto rounded-xl border border-slate-200">
+              <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
+                <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                  <tr>
+                    <th class="px-3 py-2">Nama Peserta &amp; Kontak Resmi</th>
+                    <th class="px-3 py-2">No. WA &amp; Wali</th>
+                    <th class="px-3 py-2">Jenjang / Mapel</th>
+                    <th class="px-3 py-2">Sumber</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 bg-white">
+                  @for (rp of (bundle?.registeredParticipants ?? []).slice(0, 12); track rp.idPeserta + rp.nomorWa + rp.namaSiswa) {
+                    <tr class="hover:bg-slate-50/60">
+                      <td class="px-3 py-2">
+                        <div class="font-semibold text-slate-900">{{ rp.namaSiswa }}</div>
+                        <div class="font-mono text-[10px] text-emerald-800">{{ rp.formattedContactName }}</div>
+                      </td>
+                      <td class="px-3 py-2">
+                        <div class="font-mono text-xs text-slate-800">{{ rp.nomorWa }}</div>
+                        <div class="text-[11px] text-slate-500">Wali: {{ rp.namaWali }}</div>
+                      </td>
+                      <td class="px-3 py-2">
+                        <div class="font-medium text-slate-800">{{ rp.mapel }}</div>
+                        <div class="text-[11px] text-slate-500">{{ rp.jenjangKelas }} · {{ rp.sekolah }}</div>
+                      </td>
+                      <td class="px-3 py-2">
+                        <span class="inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                          {{
+                            rp.registrationSource === 'sistem_cbt'
+                              ? 'Sistem CBT'
+                              : rp.registrationSource === 'manual_wa'
+                                ? 'Manual WA'
+                                : 'Kontak Resmi'
+                          }}
+                        </span>
+                      </td>
+                    </tr>
+                  } @empty {
+                    <tr>
+                      <td colspan="4" class="px-3 py-4 text-center text-slate-500">
+                        Belum ada data peserta terdaftar.
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+
+          @if (exportPreviewTab() === 'learning') {
+            <div class="mt-3 grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+                <h4 class="text-xs font-semibold text-slate-900">
+                  Topik Dominan Dipelajari WA CS AI ({{ bundle?.chatLearning?.totalMessagesAnalyzed ?? 0 }} pesan)
+                </h4>
+                <div class="mt-2.5 space-y-2">
+                  @for (topic of (bundle?.chatLearning?.topTopics ?? []).slice(0, 6); track topic.topic) {
+                    <div class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="font-semibold text-slate-900">{{ topic.topic }}</span>
+                        <span class="font-mono text-[11px] font-semibold text-emerald-700">{{ topic.count }}x</span>
+                      </div>
+                      <p class="mt-0.5 text-[11px] text-slate-600">{{ topic.guidanceNote }}</p>
+                    </div>
+                  } @empty {
+                    <p class="text-xs text-slate-500">Klik "Pelajari Semua Riwayat Obrolan" untuk menganalisis riwayat chat.</p>
+                  }
+                </div>
+              </div>
+
+              <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+                <h4 class="text-xs font-semibold text-slate-900">
+                  Catatan Riwayat Percakapan Terbaru ({{ bundle?.chatHistoryNotes?.length ?? 0 }} kontak)
+                </h4>
+                <div class="mt-2.5 space-y-2">
+                  @for (note of (bundle?.chatHistoryNotes ?? []).slice(0, 6); track note.phoneDigits) {
+                    <div class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="font-semibold text-slate-900">{{ note.namaSiswa }} ({{ note.displayPhone }})</span>
+                        <span class="font-mono text-[10px] text-slate-500">{{ note.messageCount }} pesan</span>
+                      </div>
+                      <p class="mt-0.5 text-[11px] text-slate-600">
+                        {{ note.keyNotes[0] || note.lastUserMessage }}
+                      </p>
+                    </div>
+                  } @empty {
+                    <p class="text-xs text-slate-500">Belum ada catatan percakapan tersimpan.</p>
+                  }
+                </div>
+              </div>
+            </div>
+          }
+        </div>
+      </section>
+
       <!-- TOP PRIORITY: External App Database Bridge (8a591da2-9b17-45c6-8274-ea1d5f924f88) -->
       <section
         class="rounded-2xl border border-slate-200 bg-white p-5"
@@ -683,6 +1028,78 @@ import {ConfirmDialog} from './confirm-dialog';
 
           <!-- Gateway Auto-Reply & Endpoint Settings -->
           <div class="space-y-4 lg:col-span-8">
+            <!-- Multi-Session Account Switcher -->
+            <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5" data-testid="integrations-multi-session-box">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p class="text-xs font-semibold text-slate-900">
+                    Akun WhatsApp Multi-Sesi ({{ osnData.waSessionsSnapshot().connectedCount }}/{{
+                      osnData.waSessionsSnapshot().sessions.length || 1
+                    }} Terhubung)
+                  </p>
+                  <p class="text-[11px] text-slate-500">
+                    Simpan &amp; jalankan beberapa akun WhatsApp bersamaan lalu ganti akun aktif kapan saja.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  (click)="onCreateQuickWaSession()"
+                  [disabled]="osnData.waSessionSwitching() || osnData.waSessionsSnapshot().sessions.length >= 8"
+                  class="inline-flex h-8 items-center gap-1 rounded-lg bg-[#008069] px-3 text-xs font-semibold text-white hover:bg-[#006e5a] disabled:opacity-50 whitespace-nowrap"
+                >
+                  <mat-icon class="!text-[15px] !w-[15px] !h-[15px]">person_add</mat-icon>
+                  <span>+ Tambah Akun WA</span>
+                </button>
+              </div>
+              @if (osnData.waSessionsSnapshot().sessions.length > 0) {
+                <div class="mt-2.5 flex flex-wrap items-center gap-2">
+                  @for (acc of osnData.waSessionsSnapshot().sessions; track acc.id) {
+                    <div
+                      class="inline-flex items-center rounded-lg border text-xs"
+                      [class]="
+                        acc.id === osnData.waSessionsSnapshot().activeSessionId
+                          ? 'border-[#008069] bg-[#E7FCE3] text-[#008069] font-semibold'
+                          : 'border-slate-200 bg-white text-slate-700'
+                      "
+                    >
+                      <button
+                        type="button"
+                        (click)="osnData.switchWaSession(acc.id)"
+                        [disabled]="osnData.waSessionSwitching()"
+                        class="inline-flex items-center gap-1.5 px-2.5 py-1.5 hover:opacity-90 disabled:opacity-50"
+                      >
+                        <span
+                          class="h-2 w-2 rounded-full"
+                          [class]="
+                            acc.status === 'connected'
+                              ? 'bg-[#25D366]'
+                              : acc.status === 'error'
+                                ? 'bg-rose-500'
+                                : 'bg-amber-400'
+                          "
+                        ></span>
+                        <span>{{ acc.label }}</span>
+                        @if (acc.pairedPhone) {
+                          <span class="font-mono text-[10px] opacity-80">({{ acc.pairedPhone }})</span>
+                        }
+                      </button>
+                      @if (!acc.isDefault) {
+                        <button
+                          type="button"
+                          (click)="requestRemoveWaSession(acc.id, acc.label)"
+                          [attr.aria-label]="'Hapus sesi ' + acc.label"
+                          title="Hapus Sesi Akun"
+                          class="inline-flex h-7 w-7 items-center justify-center border-l border-current/15 text-slate-500 hover:text-rose-600"
+                        >
+                          <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">close</mat-icon>
+                        </button>
+                      }
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div class="flex items-center justify-between rounded-xl border border-slate-200 p-3.5">
                 <div>
@@ -1000,6 +1417,18 @@ import {ConfirmDialog} from './confirm-dialog';
       (confirmed)="confirmGmailSend()"
       (cancelled)="confirmAction.set(null)"
     />
+
+    <app-confirm-dialog
+      [open]="removeSessionTarget() !== null"
+      title="Hapus Sesi Akun WhatsApp?"
+      [description]="
+        'Anda yakin ingin menghapus sesi akun ' + (removeSessionTarget()?.label ?? '') + '?'
+      "
+      detail="Akun WhatsApp lainnya tetap aktif dan terhubung."
+      confirmLabel="Hapus Sesi"
+      (confirmed)="confirmRemoveWaSession()"
+      (cancelled)="removeSessionTarget.set(null)"
+    />
   `,
 })
 export class IntegrationsView {
@@ -1014,6 +1443,7 @@ export class IntegrationsView {
   readonly showInfoForm = signal(false);
   readonly webhookResponse = signal<string | null>(null);
   readonly confirmAction = signal<'sheets' | 'gmail' | null>(null);
+  readonly removeSessionTarget = signal<{id: string; label: string} | null>(null);
   readonly contactsList = signal<{name: string; detail: string}[]>([]);
   readonly searchParticipantQuery = signal('');
 
@@ -1111,9 +1541,12 @@ export class IntegrationsView {
 });`;
   });
 
+  readonly exportPreviewTab = signal<'exams' | 'registered' | 'learning'>('exams');
   private bridgeConfigSynced = false;
 
   constructor() {
+    void this.osnData.loadCbtExportBundle();
+
     this.searchParticipantControl.valueChanges.subscribe((val) => {
       this.searchParticipantQuery.set(val);
     });
@@ -1264,6 +1697,22 @@ export class IntegrationsView {
 
   async refreshQrAndReconnect(): Promise<void> {
     await this.osnData.refreshWaQr();
+  }
+
+  async onCreateQuickWaSession(): Promise<void> {
+    const count = this.osnData.waSessionsSnapshot().sessions.length || 1;
+    await this.osnData.createWaSession(`Akun OSN ${count + 1}`);
+  }
+
+  requestRemoveWaSession(id: string, label: string): void {
+    this.removeSessionTarget.set({id, label});
+  }
+
+  async confirmRemoveWaSession(): Promise<void> {
+    const target = this.removeSessionTarget();
+    this.removeSessionTarget.set(null);
+    if (!target) return;
+    await this.osnData.removeWaSession(target.id, false);
   }
 
   async toggleConfigFlag(flag: 'autoReplyEnabled' | 'autoNotifySchedule'): Promise<void> {

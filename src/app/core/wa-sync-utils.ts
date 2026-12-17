@@ -1,4 +1,4 @@
-import type { RealWaMessageItem } from './osn-models';
+import type { RealWaChatItem, RealWaMessageItem } from './osn-models';
 
 export interface WaChatMetaRecord {
   jid: string;
@@ -435,4 +435,53 @@ export function isPhantomContactOnlyChat(
     meta.unreadCount === 0 &&
     messageCount === 0
   );
+}
+
+export function resolveUnreadCountWithReadGuard(params: {
+  incomingUnread?: number;
+  existingUnread?: number;
+  lastMarkedReadAtMs?: number;
+  effectiveTimestampMs?: number;
+}): number {
+  const {
+    incomingUnread,
+    existingUnread = 0,
+    lastMarkedReadAtMs = 0,
+    effectiveTimestampMs = 0,
+  } = params;
+
+  let rawUnread =
+    typeof incomingUnread === 'number'
+      ? incomingUnread < 0
+        ? 1
+        : incomingUnread
+      : Math.max(0, existingUnread);
+
+  if (incomingUnread === 0) {
+    return 0;
+  }
+
+  if (lastMarkedReadAtMs > 0 && rawUnread > 0 && effectiveTimestampMs <= lastMarkedReadAtMs) {
+    rawUnread = 0;
+  }
+
+  return Math.max(0, rawUnread);
+}
+
+export function clearChatUnreadOptimistically(
+  chats: readonly RealWaChatItem[],
+  targetJid: string,
+): RealWaChatItem[] {
+  const cleanTarget = normalizeWaJid(targetJid);
+  if (!cleanTarget) return [...chats];
+  let changed = false;
+  const next = chats.map((chat) => {
+    const cleanChatJid = normalizeWaJid(chat.jid);
+    if ((chat.jid === targetJid || cleanChatJid === cleanTarget) && chat.unreadCount > 0) {
+      changed = true;
+      return { ...chat, unreadCount: 0 };
+    }
+    return chat;
+  });
+  return changed ? next : [...chats];
 }

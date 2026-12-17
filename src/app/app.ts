@@ -10,6 +10,8 @@ import {AnalyticsView} from './components/analytics-view';
 import {AutomationView} from './components/automation-view';
 import {BroadcastView} from './components/broadcast-view';
 import {IntegrationsView} from './components/integrations-view';
+import {LegacyFollowupView} from './components/legacy-followup-view';
+import {ManualRegistrationsView} from './components/manual-registrations-view';
 import {WarmingView} from './components/warming-view';
 import {WhatsappBotPanel} from './components/whatsapp-bot-panel';
 import {WorkflowView} from './components/workflow-view';
@@ -20,6 +22,8 @@ type ActiveTab =
   | 'bot'
   | 'automation'
   | 'broadcast'
+  | 'legacy-followup'
+  | 'manual-registrations'
   | 'workflow'
   | 'warming'
   | 'analytics'
@@ -33,6 +37,8 @@ type ActiveTab =
     WhatsappBotPanel,
     AutomationView,
     BroadcastView,
+    LegacyFollowupView,
+    ManualRegistrationsView,
     WorkflowView,
     WarmingView,
     AnalyticsView,
@@ -52,6 +58,8 @@ export class App {
     {id: 'bot', label: 'Bot WhatsApp OSN', icon: 'chat'},
     {id: 'automation', label: 'Automation', icon: 'bolt'},
     {id: 'broadcast', label: 'Broadcast Pesan', icon: 'campaign'},
+    {id: 'legacy-followup', label: 'Follow-Up Lead Lama', icon: 'groups'},
+    {id: 'manual-registrations', label: 'Daftar Manual WA', icon: 'assignment_ind'},
     {id: 'workflow', label: 'Workflow & AI Bot', icon: 'account_tree'},
     {id: 'warming', label: 'Warm Pesan', icon: 'local_fire_department'},
     {id: 'analytics', label: 'Analitik Pesan', icon: 'analytics'},

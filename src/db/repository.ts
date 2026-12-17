@@ -1,29 +1,62 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desc, eq } from 'drizzle-orm';
 import type { Response } from 'express';
 import {
+  assessChatAttentionFlag,
+  buildCbtMasterHandoverBundle,
+  buildChatHistoryLearningSnapshot,
+  buildContactConversationMemoryBlock,
   buildRankedLeaderboard,
+  buildSyncedScheduleSummary,
   calculatePracticeScore,
   canPinItem,
   computeAutoLabelsForContact,
+  deBotifyWhatsAppReply,
+  deduplicateLegacyParticipants,
+  DEFAULT_SIMULASI_FOLLOWUP_MINUTES,
+  DEFAULT_UNREGISTERED_LEAD_FOLLOWUP_MINUTES,
   detectFrustrationOrFailure,
+  evaluateRegisteredSimulasiFollowUp,
+  evaluateUnregisteredLeadFollowUp,
   extractParticipantVariables,
   findSyncedParticipant,
+  formatLegacyFollowUpContactCode,
+  formatOsnParticipantContactName,
   formatSyncedDatabaseContextForAi,
+  formatWibLeadContactName,
+  getWibDateKey,
+  hasLeadOptedOut,
+  hasParticipantCompletedRound,
   inferNextFunnelPhase,
+  isScheduleInquiryText,
+  isValidRegisteredParticipantForConfirmation,
   MAX_PINNED_CHATS,
   MAX_PINNED_MESSAGES,
   normalizeWaPhoneDigits,
   parseWhatsAppCommand,
   sanitizeExamDurationText,
+  type ParsedManualWaRegistration,
+  type RawLegacyParticipantInput,
 } from '../app/core/osn-logic';
 import {
   createOsnMenuAutomationRules,
   OSN_CORE_KNOWLEDGE_SUMMARY,
 } from '../app/core/osn-knowledge';
+import {
+  buildOfficialOlympiadScheduleSummary,
+  DEFAULT_FINALIST_FOLLOWUP_DELAYS_MINUTES,
+  DEFAULT_OLYMPIAD_SCHEDULE,
+  evaluateFinalistClosingFollowUp,
+  FINAL_TICKET_GATEKEEPING_FORM_URL,
+  hasParticipantClosedFinalTicket,
+  hasParticipantCompletedFinalRound,
+  isParticipantPassedPenyisihan,
+  normalizeOlympiadScheduleConfig,
+} from '../app/core/osn-schedule-and-finalist';
+import legacyEvent2SeedData from '../data/legacy-participants-event2.json';
 import {
   OSN_AUTO_LABELS,
   type AutomationAutoReplyMode,
@@ -38,19 +71,40 @@ import {
   type BroadcastSnapshot,
   type BroadcastTargetMode,
   type BroadcastTemplateItem,
+  type CbtHandoverPushResult,
+  type CbtMasterHandoverBundle,
+  type ChatAttentionFlag,
+  type ChatHistoryLearningSnapshot,
   type CompetitionItem,
   type ContactLabelRecord,
   type DashboardSummary,
   type ExternalAppBridgeConfig,
   type ExternalDatabaseSnapshot,
+  type FinalistClosingFollowUpRecord,
+  type FinalistClosingFollowUpSnapshot,
   type LabelDefinition,
   type LabelsSnapshot,
+  type LeadFollowUpRecord,
+  type LeadFollowUpSnapshot,
+  type LegacyFollowUpConfig,
+  type LegacyFollowUpContact,
+  type LegacyFollowUpImageAsset,
+  type LegacyFollowUpLog,
+  type LegacyFollowUpSnapshot,
+  type LegacyFollowUpStatus,
+  type ManualWaRegistrationRecord,
+  type ManualWaRegistrationsSnapshot,
+  type ManualWaRegistrationStatus,
   type MessageAnalyticsRecord,
   type NotificationLogItem,
   type OsnBidang,
   type OsnStage,
   type ParticipantConversationState,
   type PracticeQuestionItem,
+  type RegisteredParticipantAutomationRecord,
+  type RegisteredParticipantAutomationSnapshot,
+  type SavedOsnContactRecord,
+  type SavedOsnContactsSnapshot,
   type ScheduledMessageItem,
   type ScheduledMessageStatus,
   type ScheduledRecurrence,
@@ -61,6 +115,7 @@ import {
   type SyncedParticipantRecord,
   type WaAnalyticsSummary,
   type WaGroupWithMembers,
+  type RealWaMessageItem,
   type WaQueueStats,
   type WaWarmConfig,
   type WaWarmLogEntry,
@@ -162,23 +217,26 @@ export function updateBotConfig(patch: Partial<BotConfigState>): BotConfigState 
 const WORKFLOW_FILE = join(tmpdir(), 'osn-bot-workflow.json');
 
 const DEFAULT_WORKFLOW_CONFIG: BotAiWorkflowConfig = {
-  sopVersion: 'lkp-prestasi-v7',
-  botPersonaName: 'Kak Pendamping OSN',
-  botRoleTitle: 'Sahabat Pendamping Orang Tua & Pembina Pendaftaran OSN',
+  sopVersion: 'lkp-prestasi-v12-kb-m1-m5',
+  botPersonaName: 'Naura',
+  botRoleTitle: 'Admin Pendamping Orang Tua & Peserta ATMA OSN 2026',
   organizationName: 'LKP PRESTASI NUSANTARA',
-  targetAudience: 'Orang tua/wali murid (ramah untuk yang awam teknologi)',
+  targetAudience: 'Ayah/Bunda orang tua/wali murid (ramah untuk yang awam teknologi)',
   personaTone: 'sabar_hangat_humble',
   primaryLanguage: 'id',
   emojiUsage: 'ekspresif',
   systemInstruction:
-    'Anda adalah Kak Pendamping OSN dari LKP PRESTASI NUSANTARA. Berbicaralah seperti manusia yang tulus, rendah hati (humble), ramah, responsif, penuh empati, dan sedikit lebih lengkap/hangat (~480-820 karakter dalam 3-4 paragraf ringan) dengan emoji yang pas. WAJIB SELALU gunakan sapaan "Bunda/Ayah" dan JANGAN PERNAH memanggil nama kontak atau nama profil WhatsApp pengirim. DILARANG KERAS mengulangi template pesan yang sama berulang kali. Wajib mengacu pada Panduan Resmi 200 FAQ & Panduan Pengguna ATMA OSN 2026 serta cross-check data ke https://ujiancbt.ai.studio/ (DILARANG mengarang data). PRIVASI MUTLAK: DILARANG membagikan data waktu pengerjaan ujian siswa (waktuDetik / lama siswa mengerjakan).',
+    'Anda adalah Naura, admin pendamping manusia dari LKP PRESTASI NUSANTARA (ATMA OSN 2026 — Izin Kemendikbudristek No. 421.9/127/DISDIK/2023, SK Kemenkumham AHU-051647.AH.01.30.Tahun 2023, NPSN K9997632 — yang SUDAH TERKURASI RESMI oleh Puspresnas). Kuasai penuh Master Knowledge Base Versi 2.1 (Modul 01 Pendaftaran & Tiket Final + Modul 02 Exclusive Dokumen Resmi Puspresnas): (1) Kuota ujian resmi 2x PER SISWA PER MAPEL (Simulasi 24/7 gratis tidak potong kuota); (2) Tiket Babak Final tepat Rp 99.000 PER SISWA PER MAPEL ke satu-satunya rekening BCA 555-512-4926 A/N ATMA + WAJIB input NISN/NIS (4–20 karakter) & mapel sebelum closing; (3) Layanan opsional Exclusive Dokumen Resmi Puspresnas Rp 199.000 PER SISWA PER MAPEL khusus peserta AKTIF_LUNAS (Paket Lengkap 2 PDF bersih total 7 halaman: Surat Keterangan 2 hal. + Laporan Analisis Psikometri 5 hal. dikirim oleh Admin Pusat +6281234567890; di dashboard hanya Preview Layar ber-Anti-Screenshot Shield & Watermark; DILARANG overclaim pasti masuk sekolah negeri tanpa seleksi). Saat lead baru masuk: perkenalkan diri sebagai Naura, tanya Ayah/Bunda siapa & domisili mana, tanya data Ananda, berikan Menu 1–9, tawarkan daftar manual WA (otomatis label DAFTAR MANUAL WA) atau link https://ujiancbt.ai.studio/. Selalu sapa Ayah/Bunda (DILARANG panggil nama profil WA), akhiri dengan mengajak hubungi Naura kembali, JANGAN bocorkan link Google Drive Bonus jika belum AKTIF_LUNAS, dan PRIVASI MUTLAK: DILARANG menyebut durasi menit/waktu pengerjaan ujian (waktuDetik).',
   knowledgeBaseContext: OSN_CORE_KNOWLEDGE_SUMMARY,
   forbiddenTopics:
-    'data waktu pengerjaan ujian siswa / durasi pengerjaan per peserta (waktuDetik), memanggil nama kontak/profil WA selain Bunda/Ayah, mengarang data peserta/token/nilai/jadwal/biaya di luar cross-check https://ujiancbt.ai.studio/ & Pedoman Resmi ATMA OSN 2026, kunci jawaban ujian aktif, SARA',
+    'data waktu pengerjaan ujian siswa / durasi menit ujian (waktuDetik), klaim palsu pasti 100% diterima sekolah negeri tanpa seleksi (overclaim PPDB), meminta PIN/OTP/Password mobile banking, rekening pribadi selain BCA 555-512-4926 A/N ATMA, menjanjikan Juara 1/2/3 sebelum kurasi Admin, memberikan link download langsung Dokumen Exclusive Puspresnas (wajib via Admin Pusat), memanggil nama kontak/profil WA selain Ayah/Bunda, membagikan link Google Drive Bonus kepada peserta TERKUNCI/belum daftar, mengarang data di luar cross-check https://ujiancbt.ai.studio/ & Master Knowledge Base v2.1, kunci jawaban ujian aktif, SARA',
   fallbackReplyText:
-    'Halo Bunda/Ayah 🙏😊, terima kasih sudah menghubungi kami! Silakan akses portal resmi https://ujiancbt.ai.studio/ (login cukup pakai *Nama Lengkap Ananda* dan *Nomor WA Terdaftar*) atau kirimkan *Nama Lengkap Ananda* dan *Nomor WA Terdaftar* di sini ya — insyaAllah langsung kami bantu cek di database terbaru dan pandu langkah demi langkah sampai tuntas! 💪✨🤗',
+    'Halo Ayah/Bunda ☺️ Perkenalkan, saya *Naura* dari layanan pendampingan *ATMA OSN 2026* (yang sudah terkurasi resmi Puspresnas).\n\nBoleh *Naura* tahu dengan Ayah/Bunda siapa dan sedang berdomisili di daerah mana saat ini? Untuk pendaftaran maupun masuk ruang ujian, Ayah/Bunda bisa akses portal resmi https://ujiancbt.ai.studio/ atau kirim data Ananda melalui format pendaftaran manual di chat ini agar *Naura* bantu proseskan (otomatis tertandai label *DAFTAR MANUAL WA*).\n\nApabila Ayah/Bunda ada yang perlu disampaikan atau perlu bantuan boleh hubungi Naura kembali ya Ayah/Bunda ☺️',
   registrationPortalUrl: 'https://ujiancbt.ai.studio/',
-  finalRegistrationUrl: 'https://forms.gle/rtYc4vscQ2vfKfpAA',
+  finalRegistrationUrl: FINAL_TICKET_GATEKEEPING_FORM_URL,
+  olympiadSchedule: { ...DEFAULT_OLYMPIAD_SCHEDULE },
+  autoFinalistClosingFollowUpEnabled: true,
+  finalistFollowUpDelaysMinutes: [...DEFAULT_FINALIST_FOLLOWUP_DELAYS_MINUTES],
   oneStepAtATime: false,
   visualAssistanceEnabled: true,
   nonHallucinationGuard: true,
@@ -186,16 +244,22 @@ const DEFAULT_WORKFLOW_CONFIG: BotAiWorkflowConfig = {
   frustrationThreshold: 5,
   enableStateTracking: true,
   autoFollowupScheduleEnabled: false,
+  autoLeadFollowUpEnabled: true,
+  leadFollowUpDelaysMinutes: [...DEFAULT_UNREGISTERED_LEAD_FOLLOWUP_MINUTES],
+  autoSaveFormattedContactsEnabled: true,
+  autoRegistrationConfirmEnabled: true,
+  autoSimulasiFollowUpEnabled: true,
+  simulasiFollowUpDelaysMinutes: [...DEFAULT_SIMULASI_FOLLOWUP_MINUTES],
   followupH2Template:
-    'Halo Bunda/Ayah 🙏😊. Mengingatkan dengan hangat bahwa 2 hari lagi Penyisihan OSN dimulai! Jika Ananda *[Variabel_Siswa]* belum mencoba Ujian Simulasi gratis 24/7, yuk luangkan waktu sebentar di {{link_pendaftaran}} (login pakai *Nama Lengkap Anak* & *No. WA Terdaftar*) agar Ananda makin nyaman dan percaya diri saat hari ujian nanti! 💪🏆❤️',
+    'Halo Ayah/Bunda 🙏😊\n\nMengingatkan dengan hangat bahwa 2 hari lagi Penyisihan OSN dimulai! Jika Ananda *[Variabel_Siswa]* belum mencoba Ujian Simulasi gratis 24/7, yuk luangkan waktu sebentar di {{link_pendaftaran}}.\n\nLogin sangat mudah cukup pakai *Nama Lengkap Anak* & *No. WA Terdaftar* agar Ananda makin nyaman dan percaya diri saat hari ujian nanti! 💪🏆❤️',
   followupDayHTemplate:
-    '⚠️ Semangat pagi Bunda/Ayah! Penyisihan OSN *BERLANGSUNG HARI INI* 🚀🏆. Yuk dampingi Ananda *[Variabel_Siswa]* login di {{link_pendaftaran}} pakai *Nama Lengkap Anak* & *No. WA Terdaftar* (ID Arsip: *[Variabel_ID]*). Apabila ada kendala sekecil apa pun langsung balas di sini ya Bunda/Ayah, siap kami pandu sampai tuntas! 🙏😊',
+    '⚠️ Semangat pagi Ayah/Bunda! Penyisihan OSN *BERLANGSUNG HARI INI* 🚀🏆\n\nYuk dampingi Ananda *[Variabel_Siswa]* login di {{link_pendaftaran}} pakai *Nama Lengkap Anak* & *No. WA Terdaftar* (ID Arsip: *[Variabel_ID]*).\n\nApabila ada kendala sekecil apa pun langsung balas di sini ya Ayah/Bunda, siap Naura pandu sampai tuntas! 🙏😊',
   closingFinalTemplate:
-    'Alhamdulillah SELAMAT Bunda/Ayah! 🏆🎉 Ananda *[Variabel_Siswa]* dinyatakan *LULUS* ke *BABAK FINAL NASIONAL*! 🌟❤️ Silakan aktivasi Tiket Final (IDR 99.000 ke rekening resmi *BCA 555-512-4926 A/N ATMA*) lalu konfirmasi di https://forms.gle/rtYc4vscQ2vfKfpAA ya Bunda/Ayah! Kalau ada yang ingin ditanyakan boleh langsung balas pesan ini! 💪🚀',
-  thinkingLevel: 'LOW',
+    `Alhamdulillah SELAMAT Ayah/Bunda! 🏆🎉\n\nAnanda *[Variabel_Siswa]* dinyatakan *LULUS* ke *BABAK FINAL NASIONAL*! 🌟❤️\n\nSilakan aktivasi Tiket Final (*Rp 99.000 per siswa per mapel* ke satu-satunya rekening resmi *BCA 555-512-4926 A/N ATMA*), WAJIB input *NISN / Nomor Induk Siswa (4–20 karakter)*, lalu konfirmasi *Registrasi Payment & Final Ticket Gatekeeping OSN* melalui link formulir resmi: ${FINAL_TICKET_GATEKEEPING_FORM_URL} agar akses Babak Final (kuota 2x/mapel), peluang Juara 1/2/3 Nasional (Piala & Medali), E-Sertifikat Ber-QR terkurasi Puspresnas, 2 Bonus Eksklusif Gratis (OSN Playbook Rp 1 Juta & Bank Soal Strategi Juara), serta Preview Dokumen Puspresnas segera terbuka! 💪🚀`,
+  thinkingLevel: 'MEDIUM',
   responseStyle: 'komunikatif',
   maxContextMessages: 8,
-  maxReplyChars: 850,
+  maxReplyChars: 1500,
   cooldownSecondsPerUser: 0,
   humanHandoffKeywords: 'bicara manusia, operator manusia, minta cs manusia, sambungkan ke operator',
   sendTypingPresence: true,
@@ -205,7 +269,7 @@ const DEFAULT_WORKFLOW_CONFIG: BotAiWorkflowConfig = {
   workingHoursEnd: '21:00',
   outsideHoursMode: 'tetap_balas_ai',
   outsideHoursMessage:
-    'Terima kasih sudah menghubungi {{nama_bot}} LKP Prestasi Nusantara ya Bunda/Ayah 🙏😊. Silakan tuliskan pertanyaan Bunda/Ayah di sini — insyaAllah tetap langsung kami bantu panduan & pengecekan database terbaru di https://ujiancbt.ai.studio/ ❤️✨.',
+    'Halo Ayah/Bunda 🙏😊 Saya *Naura* dari LKP Prestasi Nusantara (*ATMA OSN 2026* terkurasi Puspresnas). Silakan tuliskan pertanyaan Ayah/Bunda di sini — insyaAllah tetap langsung Naura bantu panduan & pengecekan database terbaru di https://ujiancbt.ai.studio/.\n\nApabila Ayah/Bunda ada yang perlu disampaikan atau perlu bantuan boleh hubungi Naura kembali ya Ayah/Bunda ☺️',
   replyInPrivate: true,
   replyInGroups: true,
   groupTriggerPrefixOnly: true,
@@ -214,7 +278,7 @@ const DEFAULT_WORKFLOW_CONFIG: BotAiWorkflowConfig = {
   autoDownloadMediaPreviews: true,
   welcomeMessageEnabled: true,
   welcomeMessageText:
-    'Halo Bunda/Ayah hebat! 🙏😊 Selamat datang di Pendampingan OSN 2026 LKP Prestasi Nusantara ✨🏆. Ketik "menu" / "0" untuk melihat Menu 1–9, atau langsung tanyakan kendala apa saja seputar OSN — dengan senang hati siap kami dampingi sampai tuntas!',
+    'Halo Ayah/Bunda ☺️ Perkenalkan, saya *Naura* dari tim pendamping *ATMA OSN 2026* bersama LKP Prestasi Nusantara (sudah terkurasi resmi Puspresnas) ✨🏆. Boleh *Naura* tahu dengan Ayah/Bunda siapa & dari daerah mana? Ketik "menu" / "0" untuk melihat Menu 1–9, atau langsung cerita aja pertanyaan Ayah/Bunda seputar OSN di sini.\n\nApabila Ayah/Bunda ada yang perlu disampaikan atau perlu bantuan boleh hubungi Naura kembali ya Ayah/Bunda ☺️',
   replyDelayMs: 0,
   contactFilterMode: 'all',
   contactFilterList: [],
@@ -454,10 +518,45 @@ function loadInitialWorkflowConfig(): BotAiWorkflowConfig {
   try {
     if (existsSync(WORKFLOW_FILE)) {
       const parsed = JSON.parse(readFileSync(WORKFLOW_FILE, 'utf8')) as Partial<BotAiWorkflowConfig>;
-      if (parsed.sopVersion === 'lkp-prestasi-v7') {
+      if (parsed.sopVersion === 'lkp-prestasi-v12-kb-m1-m5') {
         return {
           ...DEFAULT_WORKFLOW_CONFIG,
           ...parsed,
+          autoLeadFollowUpEnabled:
+            typeof parsed.autoLeadFollowUpEnabled === 'boolean'
+              ? parsed.autoLeadFollowUpEnabled
+              : true,
+          leadFollowUpDelaysMinutes: Array.isArray(parsed.leadFollowUpDelaysMinutes)
+            ? parsed.leadFollowUpDelaysMinutes
+            : DEFAULT_WORKFLOW_CONFIG.leadFollowUpDelaysMinutes,
+          autoSaveFormattedContactsEnabled:
+            typeof parsed.autoSaveFormattedContactsEnabled === 'boolean'
+              ? parsed.autoSaveFormattedContactsEnabled
+              : true,
+          autoRegistrationConfirmEnabled:
+            typeof parsed.autoRegistrationConfirmEnabled === 'boolean'
+              ? parsed.autoRegistrationConfirmEnabled
+              : true,
+          autoSimulasiFollowUpEnabled:
+            typeof parsed.autoSimulasiFollowUpEnabled === 'boolean'
+              ? parsed.autoSimulasiFollowUpEnabled
+              : true,
+          simulasiFollowUpDelaysMinutes: Array.isArray(parsed.simulasiFollowUpDelaysMinutes)
+            ? parsed.simulasiFollowUpDelaysMinutes
+            : DEFAULT_WORKFLOW_CONFIG.simulasiFollowUpDelaysMinutes,
+          olympiadSchedule: normalizeOlympiadScheduleConfig(parsed.olympiadSchedule),
+          autoFinalistClosingFollowUpEnabled:
+            typeof parsed.autoFinalistClosingFollowUpEnabled === 'boolean'
+              ? parsed.autoFinalistClosingFollowUpEnabled
+              : true,
+          finalistFollowUpDelaysMinutes: Array.isArray(parsed.finalistFollowUpDelaysMinutes)
+            ? parsed.finalistFollowUpDelaysMinutes
+            : DEFAULT_FINALIST_FOLLOWUP_DELAYS_MINUTES,
+          finalRegistrationUrl:
+            parsed.finalRegistrationUrl?.trim() === 'https://forms.gle/rtYc4vscQ2vfKfpAA' ||
+            !parsed.finalRegistrationUrl?.trim()
+              ? FINAL_TICKET_GATEKEEPING_FORM_URL
+              : parsed.finalRegistrationUrl.trim(),
           rules: Array.isArray(parsed.rules) ? parsed.rules : DEFAULT_WORKFLOW_CONFIG.rules,
           contactFilterList: Array.isArray(parsed.contactFilterList)
             ? parsed.contactFilterList
@@ -465,6 +564,11 @@ function loadInitialWorkflowConfig(): BotAiWorkflowConfig {
         };
       }
       if (
+        parsed.sopVersion === 'lkp-prestasi-v11-kb-2.1' ||
+        parsed.sopVersion === 'lkp-prestasi-v10' ||
+        parsed.sopVersion === 'lkp-prestasi-v9' ||
+        parsed.sopVersion === 'lkp-prestasi-v8' ||
+        parsed.sopVersion === 'lkp-prestasi-v7' ||
         parsed.sopVersion === 'lkp-prestasi-v6' ||
         parsed.sopVersion === 'lkp-prestasi-v5' ||
         parsed.sopVersion === 'lkp-prestasi-v4'
@@ -476,11 +580,18 @@ function loadInitialWorkflowConfig(): BotAiWorkflowConfig {
         const migrated: BotAiWorkflowConfig = {
           ...DEFAULT_WORKFLOW_CONFIG,
           ...parsed,
-          sopVersion: 'lkp-prestasi-v7',
+          sopVersion: 'lkp-prestasi-v12-kb-m1-m5',
+          botPersonaName: 'Naura',
+          botRoleTitle: DEFAULT_WORKFLOW_CONFIG.botRoleTitle,
           personaTone: 'sabar_hangat_humble',
           responseStyle: 'komunikatif',
           maxContextMessages: 8,
-          maxReplyChars: Math.max(850, parsed.maxReplyChars ?? 850),
+          maxReplyChars: Math.max(1500, parsed.maxReplyChars ?? 1500),
+          autoLeadFollowUpEnabled:
+            typeof parsed.autoLeadFollowUpEnabled === 'boolean'
+              ? parsed.autoLeadFollowUpEnabled
+              : true,
+          leadFollowUpDelaysMinutes: DEFAULT_WORKFLOW_CONFIG.leadFollowUpDelaysMinutes,
           systemInstruction: DEFAULT_WORKFLOW_CONFIG.systemInstruction,
           knowledgeBaseContext: DEFAULT_WORKFLOW_CONFIG.knowledgeBaseContext,
           forbiddenTopics: DEFAULT_WORKFLOW_CONFIG.forbiddenTopics,
@@ -532,6 +643,12 @@ function persistWorkflowConfig(): void {
 export function getBotWorkflowConfig(): BotAiWorkflowConfig {
   return {
     ...workflowConfigState,
+    olympiadSchedule: normalizeOlympiadScheduleConfig(workflowConfigState.olympiadSchedule),
+    autoFinalistClosingFollowUpEnabled:
+      workflowConfigState.autoFinalistClosingFollowUpEnabled !== false,
+    finalistFollowUpDelaysMinutes: Array.isArray(workflowConfigState.finalistFollowUpDelaysMinutes)
+      ? [...workflowConfigState.finalistFollowUpDelaysMinutes]
+      : [...DEFAULT_FINALIST_FOLLOWUP_DELAYS_MINUTES],
     rules: workflowConfigState.rules.map((r) => ({ ...r })),
     contactFilterList: [...workflowConfigState.contactFilterList],
   };
@@ -540,9 +657,20 @@ export function getBotWorkflowConfig(): BotAiWorkflowConfig {
 export function updateBotWorkflowConfig(
   patch: Partial<BotAiWorkflowConfig>,
 ): BotAiWorkflowConfig {
+  const nextSchedule = patch.olympiadSchedule
+    ? {
+        ...normalizeOlympiadScheduleConfig({
+          ...workflowConfigState.olympiadSchedule,
+          ...patch.olympiadSchedule,
+        }),
+        updatedAt: new Date().toISOString(),
+      }
+    : normalizeOlympiadScheduleConfig(workflowConfigState.olympiadSchedule);
+
   workflowConfigState = {
     ...workflowConfigState,
     ...patch,
+    olympiadSchedule: nextSchedule,
     rules: Array.isArray(patch.rules) ? patch.rules : workflowConfigState.rules,
     contactFilterList: Array.isArray(patch.contactFilterList)
       ? patch.contactFilterList
@@ -1379,12 +1507,44 @@ export async function handleBotInteraction(input: {
         : `Jawaban ${userAns} salah · streak direset.`;
     }
   } else if (parsed.commandType === 'jadwal') {
-    const list = summary.competitions
-      .slice(0, 4)
-      .map((c) => `• ${c.title} (${c.stage}) — ${c.eventDate} · ${c.status}`)
-      .join('\n');
-    replyText = `[Jadwal Kompetisi OSN Terkini]\n${list}\n\nPengingat otomatis aktif untuk peserta terdaftar.`;
-    thinkingSummary = `${summary.competitions.length} jadwal kompetisi disinkronkan.`;
+    let dbSnapshot = getExternalBridgeSnapshot();
+    let sourceUrl = 'https://ujiancbt.ai.studio/';
+    try {
+      const bridgeMod = await import('../server/external-bridge.js');
+      const checked = await bridgeMod.crossCheckExternalCbtDataNow({
+        maxAgeMs: 15_000,
+        force: !buildSyncedScheduleSummary(dbSnapshot.infoItems).hasSyncedDates,
+        timeoutMs: 3600,
+      });
+      dbSnapshot = checked.snapshot;
+      sourceUrl = checked.sourceUrl;
+    } catch {
+      // keep cached external snapshot
+    }
+    const syncedSched = buildOfficialOlympiadScheduleSummary(
+      getBotWorkflowConfig().olympiadSchedule,
+      dbSnapshot.infoItems,
+      sourceUrl,
+    );
+    if (syncedSched.hasSyncedDates) {
+      replyText = deBotifyWhatsAppReply(
+        `Halo Ayah/Bunda ☺️ Berikut jadwal resmi pelaksanaan ATMA OSN 2026 terbaru:\n\n${syncedSched.formattedBlock}\n\nApabila Ayah/Bunda ada yang perlu disampaikan atau perlu bantuan boleh hubungi Naura kembali ya Ayah/Bunda ☺️`,
+        'Naura',
+      );
+      thinkingSummary = syncedSched.isAdminConfigured
+        ? 'Jadwal resmi diambil langsung dari pengaturan jadwal panitia.'
+        : `Jadwal tersinkron live dari ${sourceUrl}.`;
+    } else {
+      const list = summary.competitions
+        .slice(0, 4)
+        .map((c) => `• ${c.title} (${c.stage}) — ${c.eventDate} · ${c.status}`)
+        .join('\n');
+      replyText = deBotifyWhatsAppReply(
+        `Halo Ayah/Bunda ☺️ Berikut info jadwal kompetisi OSN terkini:\n\n${list}\n\nUntuk tanggal terbaru yang selalu ter-update live, Ayah/Bunda juga bisa cek langsung di https://ujiancbt.ai.studio/ ya ☺️`,
+        'Naura',
+      );
+      thinkingSummary = `${summary.competitions.length} jadwal kompetisi disinkronkan.`;
+    }
   } else if (parsed.commandType === 'materi') {
     const mat =
       summary.materials.find((m) => m.bidang === effectiveBidang) ??
@@ -1424,8 +1584,10 @@ export async function handleBotInteraction(input: {
     let dbSnapshot = getExternalBridgeSnapshot();
     try {
       const bridgeMod = await import('../server/external-bridge.js');
+      const askingSched = isScheduleInquiryText(parsed.argument);
       const checked = await bridgeMod.crossCheckExternalCbtDataNow({
         maxAgeMs: 12_000,
+        force: askingSched && !buildSyncedScheduleSummary(dbSnapshot.infoItems).hasSyncedDates,
         timeoutMs: 3600,
       });
       dbSnapshot = checked.snapshot;
@@ -1443,6 +1605,11 @@ export async function handleBotInteraction(input: {
       namaSiswa: input.participantName,
       text: parsed.argument,
     });
+    const syncedSched = buildOfficialOlympiadScheduleSummary(
+      wf.olympiadSchedule,
+      dbSnapshot.infoItems,
+      crossCheckMeta.sourceUrl,
+    );
     const syncedDatabaseContext = formatSyncedDatabaseContextForAi(
       matchedParticipant,
       dbSnapshot.infoItems,
@@ -1455,7 +1622,11 @@ export async function handleBotInteraction(input: {
       .slice(-6)
       .map((m) => m.messageText);
 
+    let aiStatusTag: { color: 'none' | 'yellow' | 'red'; reason: string } | null = null;
+    let aiFailed = false;
+
     try {
+      const chatLearnCtx = getChatHistoryPromptContextForPhone(input.phoneNumber || '');
       const aiResult = await solveOsnQueryWithHighThinking({
         bidang: effectiveBidang,
         query: parsed.argument,
@@ -1478,23 +1649,43 @@ export async function handleBotInteraction(input: {
         forbiddenTopics: wf.forbiddenTopics,
         maxReplyChars: wf.maxReplyChars,
         syncedDatabaseContext,
+        syncedScheduleBlock: syncedSched.hasSyncedDates ? syncedSched.formattedBlock : undefined,
+        learnedChatKnowledgeBlock: chatLearnCtx.learnedKnowledgeBlock || undefined,
+        contactConversationMemoryBlock: chatLearnCtx.contactMemoryBlock || undefined,
         recentBotReplies,
-        timeoutMs: 7000,
       });
-      replyText = aiResult.answer;
-      thinkingSummary = `Cross-check ${crossCheckMeta.sourceUrl} · ${aiResult.modelUsed}`;
+      replyText = deBotifyWhatsAppReply(aiResult.answer, wf.botPersonaName || 'Naura');
+      aiStatusTag = aiResult.aiStatusTag;
+      thinkingSummary = `${aiResult.thinkingMode === 'deep' ? 'Berpikir Dalam' : 'Berpikir Cepat'} · ${crossCheckMeta.sourceUrl} · ${aiResult.modelUsed}`;
     } catch {
+      aiFailed = true;
       const matchedSummary = matchedParticipant
         ? `• *Nama*: ${matchedParticipant.namaSiswa} (${matchedParticipant.jenjangKelas})\n• *Token / ID*: *${matchedParticipant.idPeserta}*\n• *Status*: ${matchedParticipant.statusPendaftaran} · ${matchedParticipant.statusSimulasi}`
         : null;
-      replyText = buildNonSurrenderFallbackReply({
-        query: parsed.argument,
-        senderName: 'Bunda/Ayah',
-        portalUrl: wf.registrationPortalUrl || 'https://ujiancbt.ai.studio/',
-        matchedParticipantSummary: matchedSummary,
-        recentBotReplies,
-      });
+      replyText = deBotifyWhatsAppReply(
+        buildNonSurrenderFallbackReply({
+          query: parsed.argument,
+          senderName: 'Bunda/Ayah',
+          portalUrl: wf.registrationPortalUrl || 'https://ujiancbt.ai.studio/',
+          matchedParticipantSummary: matchedSummary,
+          recentBotReplies,
+          syncedScheduleBlock: syncedSched.hasSyncedDates ? syncedSched.formattedBlock : undefined,
+        }),
+        wf.botPersonaName || 'Naura',
+      );
       thinkingSummary = `Respon Solutif Tervalidasi ${crossCheckMeta.sourceUrl}`;
+    }
+
+    const assessedFlag = assessChatAttentionFlag({
+      inboundText: parsed.argument,
+      aiStatusTag,
+      aiFailed,
+    });
+    if (assessedFlag && input.phoneNumber) {
+      const existingFlag = simChatMetaState.chatFlagsByPhone?.[input.phoneNumber];
+      if (!(existingFlag?.color === 'red' && assessedFlag.color === 'yellow')) {
+        setSimChatAttentionFlag(input.phoneNumber, assessedFlag);
+      }
     }
   }
 
@@ -1761,6 +1952,7 @@ export function upsertSyncedParticipants(
   persistExternalBridge();
   broadcastExternalBridge();
   recomputeAllAutoLabels();
+  syncSavedContactsAndRegisteredAutomation(externalBridgeState.participants);
   return getExternalBridgeSnapshot();
 }
 
@@ -2479,6 +2671,7 @@ function createEmptySimChatMeta(): SimChatMetaSnapshot {
     archivedPhones: [],
     pinnedPhones: {},
     pinnedMessageIdsByPhone: {},
+    chatFlagsByPhone: {},
     updatedAt: new Date().toISOString(),
   };
 }
@@ -2496,6 +2689,10 @@ function loadSimChatMeta(): SimChatMetaSnapshot {
         pinnedMessageIdsByPhone:
           parsed.pinnedMessageIdsByPhone && typeof parsed.pinnedMessageIdsByPhone === 'object'
             ? parsed.pinnedMessageIdsByPhone
+            : {},
+        chatFlagsByPhone:
+          parsed.chatFlagsByPhone && typeof parsed.chatFlagsByPhone === 'object'
+            ? parsed.chatFlagsByPhone
             : {},
         updatedAt: parsed.updatedAt || new Date().toISOString(),
       };
@@ -2526,8 +2723,31 @@ export function getSimChatMeta(): SimChatMetaSnapshot {
     archivedPhones: [...simChatMetaState.archivedPhones],
     pinnedPhones: { ...simChatMetaState.pinnedPhones },
     pinnedMessageIdsByPhone: pinnedMsgsCopy,
+    chatFlagsByPhone: { ...(simChatMetaState.chatFlagsByPhone ?? {}) },
     updatedAt: simChatMetaState.updatedAt,
   };
+}
+
+export function setSimChatAttentionFlag(
+  phoneNumber: string,
+  flag: ChatAttentionFlag | null,
+): SimChatMetaSnapshot {
+  const target = phoneNumber.trim();
+  if (!target) {
+    throw new Error('Nomor chat simulasi wajib diisi.');
+  }
+  if (!simChatMetaState.chatFlagsByPhone) {
+    simChatMetaState.chatFlagsByPhone = {};
+  }
+  if (!flag || flag.color === 'none') {
+    delete simChatMetaState.chatFlagsByPhone[target];
+  } else {
+    simChatMetaState.chatFlagsByPhone[target] = flag;
+  }
+  persistSimChatMeta();
+  const snapshot = getSimChatMeta();
+  broadcastRealtimeEvent('sim_chat_meta_updated', { simChatMeta: snapshot });
+  return snapshot;
 }
 
 export async function deleteSimConversation(phoneNumber: string): Promise<SimChatMetaSnapshot> {
@@ -2546,6 +2766,9 @@ export async function deleteSimConversation(phoneNumber: string): Promise<SimCha
   simChatMetaState.archivedPhones = simChatMetaState.archivedPhones.filter((p) => p !== target);
   delete simChatMetaState.pinnedPhones[target];
   delete simChatMetaState.pinnedMessageIdsByPhone[target];
+  if (simChatMetaState.chatFlagsByPhone) {
+    delete simChatMetaState.chatFlagsByPhone[target];
+  }
   persistSimChatMeta();
 
   const snapshot = getSimChatMeta();
@@ -2699,7 +2922,22 @@ const OSN_LABEL_COLORS: Record<string, { color: string; description: string }> =
     color: '#64748B',
     description: 'Telah mengikuti babak namun belum meraih gelar juara',
   },
+  'DAFTAR MANUAL WA': {
+    color: '#4F46E5',
+    description: 'Peserta mengirim format pendaftaran manual melalui chat WhatsApp',
+  },
+  'LEAD LAMA BUTUH FU': {
+    color: '#D97706',
+    description: 'Peserta dari database OSN sebelumnya yang belum mendaftar di season terbaru',
+  },
+  'BUTUH PENANGANAN ADMIN': {
+    color: '#DC2626',
+    description: 'Peserta/lead menyampaikan komplain pembayaran, piala, atau kendala season sebelumnya',
+  },
 };
+
+// Early-initialized lookup map for Legacy Follow-Up contacts so recomputeAllAutoLabels has zero TDZ issues
+const legacyFollowUpContactsByPhone = new Map<string, LegacyFollowUpContact>();
 
 interface PersistedLabelsStore {
   customDefinitions: LabelDefinition[];
@@ -2790,6 +3028,9 @@ export function recomputeAllAutoLabels(
     const key = resolveLabelContactKey(p.nomorWa || p.idPeserta);
     if (key) candidateKeys.add(key);
   }
+  for (const legacy of legacyFollowUpContactsByPhone.values()) {
+    if (legacy.phoneDigits) candidateKeys.add(legacy.phoneDigits);
+  }
   const hintMap = new Map<string, { jidOrPhone: string; displayName?: string; phoneNumber?: string; hasInboundChat?: boolean }>();
   for (const hint of extraChatHints) {
     const key = resolveLabelContactKey(hint.phoneNumber || hint.jidOrPhone);
@@ -2804,6 +3045,7 @@ export function recomputeAllAutoLabels(
     const prev = labelsStore.contactsByKey[key];
     const st = stateByKey.get(key) ?? null;
     const hint = hintMap.get(key);
+    const legacy = legacyFollowUpContactsByPhone.get(key) ?? null;
     const matched = findSyncedParticipant(bridge.participants, {
       jidOrPhone: key,
       idPeserta: st?.idPeserta || prev?.matchedParticipantId || undefined,
@@ -2814,20 +3056,46 @@ export function recomputeAllAutoLabels(
     const computed = computeAutoLabelsForContact({
       participant: matched,
       state: st,
-      hasInboundChat: Boolean(st || hint?.hasInboundChat || prev),
+      hasInboundChat: Boolean(st || hint?.hasInboundChat || prev || legacy),
       manualLabels: manual,
+      isManualWaRegistered: Boolean(
+        st?.isManualWaRegistered ||
+          prev?.autoLabels?.includes('DAFTAR MANUAL WA') ||
+          prev?.labels?.includes('DAFTAR MANUAL WA'),
+      ),
+      isLegacyLead: Boolean(legacy || st?.isLegacyLead),
+      needsAdminHandling: Boolean(
+        st?.needsAdminHandling ||
+          legacy?.status === 'complaint_admin' ||
+          prev?.autoLabels?.includes('BUTUH PENANGANAN ADMIN') ||
+          prev?.labels?.includes('BUTUH PENANGANAN ADMIN'),
+      ),
     });
     const activeAuto = computed.autoLabels.filter((lbl) => !suppressed.has(lbl));
     const merged = Array.from(new Set([...activeAuto, ...manual]));
 
+    if (legacy) {
+      legacy.labels = merged;
+    }
+
     labelsStore.contactsByKey[key] = {
       key,
       phoneDigits: key.replace(/\D/g, ''),
-      displayPhone: matched?.nomorWa || hint?.phoneNumber || prev?.displayPhone || (key.startsWith('62') ? `+${key}` : key),
-      jid: hint?.jidOrPhone || st?.jidOrPhone || prev?.jid || (key.includes('@') ? key : `${key}@s.whatsapp.net`),
+      displayPhone:
+        matched?.nomorWa ||
+        hint?.phoneNumber ||
+        legacy?.displayPhone ||
+        prev?.displayPhone ||
+        (key.startsWith('62') ? `+${key}` : key),
+      jid:
+        hint?.jidOrPhone ||
+        st?.jidOrPhone ||
+        legacy?.jid ||
+        prev?.jid ||
+        (key.includes('@') ? key : `${key}@s.whatsapp.net`),
       participantName: 'Bunda/Ayah',
-      namaSiswa: matched?.namaSiswa || st?.namaSiswa || prev?.namaSiswa || '-',
-      bidang: matched?.bidang || prev?.bidang || 'OSN',
+      namaSiswa: matched?.namaSiswa || st?.namaSiswa || legacy?.namaAnak || prev?.namaSiswa || '-',
+      bidang: matched?.bidang || legacy?.mapel || prev?.bidang || 'OSN',
       matchedParticipantId: matched?.idPeserta || st?.idPeserta || prev?.matchedParticipantId || null,
       autoLabels: activeAuto,
       manualLabels: manual,
@@ -2936,6 +3204,142 @@ export function createCustomLabelDefinition(
   return snap;
 }
 
+export function markContactManualWaRegistered(params: {
+  jidOrPhone: string;
+  phoneNumber?: string;
+  manualReg: ParsedManualWaRegistration;
+}): LabelsSnapshot {
+  const jidOrPhone = params.jidOrPhone.trim();
+  const key = resolveLabelContactKey(params.phoneNumber || jidOrPhone);
+  const existing =
+    participantStateMap.get(jidOrPhone) ||
+    (key ? Array.from(participantStateMap.values()).find((s) => resolveLabelContactKey(s.jidOrPhone) === key) : undefined);
+
+  const stateKey = existing?.jidOrPhone || jidOrPhone || key;
+  if (stateKey) {
+    const updated: ParticipantConversationState = {
+      jidOrPhone: stateKey,
+      senderName: 'Bunda/Ayah',
+      namaWali: params.manualReg.namaWali || existing?.namaWali || 'Bunda/Ayah',
+      namaSiswa: params.manualReg.namaSiswa || existing?.namaSiswa || '',
+      jenjangKelas: params.manualReg.jenjangKelas || existing?.jenjangKelas || '',
+      idPeserta: existing?.idPeserta || '',
+      phase: existing?.phase || 'prospek_iklan',
+      failedAttempts: existing?.failedAttempts ?? 0,
+      isManualWaRegistered: true,
+      manualRegistrationData: {
+        namaSiswa: params.manualReg.namaSiswa,
+        sekolah: params.manualReg.sekolah,
+        jenjangKelas: params.manualReg.jenjangKelas,
+        mapel: params.manualReg.mapel,
+        namaWali: params.manualReg.namaWali,
+        domisili: params.manualReg.domisili,
+        nomorWa: params.manualReg.nomorWa,
+        submittedAt: new Date().toISOString(),
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    participantStateMap.set(stateKey, updated);
+    persistParticipantStates();
+    broadcastRealtimeEvent('participant_states_updated', {
+      states: getParticipantStates(),
+    });
+  }
+
+  // Otomatis catat ke dalam daftar Pendaftaran Manual WA
+  upsertManualWaRegistration({
+    jidOrPhone: stateKey || jidOrPhone,
+    phoneNumber: params.manualReg.nomorWa || params.phoneNumber || (key.startsWith('62') ? `+${key}` : key),
+    namaAnak: params.manualReg.namaSiswa || existing?.namaSiswa || '-',
+    namaWali: params.manualReg.namaWali || existing?.namaWali || 'Ayah/Bunda',
+    sekolah: params.manualReg.sekolah || '-',
+    jenjangKelas: params.manualReg.jenjangKelas || existing?.jenjangKelas || '-',
+    mapel: params.manualReg.mapel || 'OSN',
+    alamat: params.manualReg.domisili || '-',
+    source: 'wa_auto',
+  });
+
+  return recomputeAllAutoLabels([
+    {
+      jidOrPhone: stateKey || jidOrPhone,
+      phoneNumber: params.phoneNumber || (key.startsWith('62') ? `+${key}` : key),
+      hasInboundChat: true,
+    },
+  ]);
+}
+
+export function markContactNeedsAdminHandling(params: {
+  jidOrPhone: string;
+  phoneNumber?: string;
+  reason: string;
+}): LabelsSnapshot {
+  const jidOrPhone = params.jidOrPhone.trim();
+  const key = resolveLabelContactKey(params.phoneNumber || jidOrPhone);
+  const existing =
+    participantStateMap.get(jidOrPhone) ||
+    (key ? Array.from(participantStateMap.values()).find((s) => resolveLabelContactKey(s.jidOrPhone) === key) : undefined);
+
+  const nowIso = new Date().toISOString();
+  const stateKey = existing?.jidOrPhone || jidOrPhone || key;
+  if (stateKey) {
+    const updated: ParticipantConversationState = {
+      jidOrPhone: stateKey,
+      senderName: 'Bunda/Ayah',
+      namaWali: existing?.namaWali || 'Bunda/Ayah',
+      namaSiswa: existing?.namaSiswa || '',
+      jenjangKelas: existing?.jenjangKelas || '',
+      idPeserta: existing?.idPeserta || '',
+      phase: existing?.phase || 'prospek_iklan',
+      failedAttempts: existing?.failedAttempts ?? 0,
+      isManualWaRegistered: existing?.isManualWaRegistered,
+      manualRegistrationData: existing?.manualRegistrationData ?? null,
+      isLegacyLead: existing?.isLegacyLead || legacyFollowUpContactsByPhone.has(key),
+      legacyContactCode: existing?.legacyContactCode || legacyFollowUpContactsByPhone.get(key)?.contactCode,
+      needsAdminHandling: true,
+      adminComplaintReason: params.reason,
+      updatedAt: nowIso,
+    };
+    participantStateMap.set(stateKey, updated);
+    persistParticipantStates();
+    broadcastRealtimeEvent('participant_states_updated', {
+      states: getParticipantStates(),
+    });
+  }
+
+  // Jika kontak termasuk database lead lama, hentikan follow-up otomatis & tandai komplain_admin
+  const legacyContact = key ? legacyFollowUpContactsByPhone.get(key) : undefined;
+  if (legacyContact) {
+    legacyContact.status = 'complaint_admin';
+    legacyContact.complaintReason = params.reason;
+    legacyContact.updatedAt = nowIso;
+    if (!legacyContact.labels.includes('BUTUH PENANGANAN ADMIN')) {
+      legacyContact.labels = Array.from(new Set([...legacyContact.labels, 'BUTUH PENANGANAN ADMIN']));
+    }
+    appendLegacyFollowUpLogInternal({
+      contactId: legacyContact.id,
+      contactCode: legacyContact.contactCode,
+      phoneNumber: legacyContact.displayPhone,
+      namaAnak: legacyContact.namaAnak,
+      captionPreview: params.reason,
+      imageName: null,
+      status: 'komplain_admin',
+      detail: 'Komplain terdeteksi — AI mengirim permintaan maaf restrukturisasi & label BUTUH PENANGANAN ADMIN diterapkan.',
+    });
+    persistLegacyFollowUpStore();
+    broadcastRealtimeEvent('legacy_followup_updated', {
+      snapshot: getLegacyFollowUpSnapshot(false),
+    });
+  }
+
+  return recomputeAllAutoLabels([
+    {
+      jidOrPhone: stateKey || jidOrPhone,
+      phoneNumber: params.phoneNumber || (key.startsWith('62') ? `+${key}` : key),
+      hasInboundChat: true,
+    },
+  ]);
+}
+
 // Recompute initial labels once on startup
 recomputeAllAutoLabels();
 
@@ -2983,8 +3387,24 @@ function loadInitialAutomationStore(): AutomationSnapshot {
         existingRules.some((r) => r.id === 'osn-menu-1') &&
         existingRules.some((r) => r.id === 'osn-menu-9') &&
         existingRules.some((r) => r.id === 'osn-menu-0');
+      const menu0 = existingRules.find((r) => r.id === 'osn-menu-0');
+      const menu1 = existingRules.find((r) => r.id === 'osn-menu-1');
+      const menu4 = existingRules.find((r) => r.id === 'osn-menu-4');
+      const menu5 = existingRules.find((r) => r.id === 'osn-menu-5');
+      const menu6 = existingRules.find((r) => r.id === 'osn-menu-6');
+      const hasKb21Updates =
+        Boolean(menu1?.replyTemplate.includes('PER SISWA PER MAPEL')) &&
+        Boolean(menu1?.replyTemplate.includes('chat.whatsapp.com/ETYMIwLRXuA0hXcRwyhhO2')) &&
+        Boolean(menu4?.replyTemplate.includes('Mismatch Helper')) &&
+        Boolean(menu4?.replyTemplate.includes('2x PER SISWA PER MAPEL')) &&
+        Boolean(menu5?.replyTemplate.includes('terkurasi secara resmi')) &&
+        Boolean(menu5?.replyTemplate.includes('Rp 199.000')) &&
+        Boolean(menu6?.replyTemplate.includes('NISN')) &&
+        Boolean(menu6?.replyTemplate.includes('Rp 199.000')) &&
+        Boolean(menu0?.replyTemplate.includes('saya *Naura*')) &&
+        Boolean(menu0?.replyTemplate.includes('FORMAT PENDAFTARAN MANUAL OSN 2026'));
 
-      if (hasAllOfficialMenus) {
+      if (hasAllOfficialMenus && hasKb21Updates) {
         const officialSeedById = new Map(
           createOsnMenuAutomationRules().map((r) => [r.id, r]),
         );
@@ -3392,6 +3812,8 @@ export function createBroadcastJob(params: {
   voiceAudioMime: string | null;
   minIntervalSeconds: number;
   maxIntervalSeconds: number;
+  senderSessionIds?: string[];
+  senderSummary?: string | null;
   targets: { target: string; label: string }[];
 }): BroadcastJobRecord {
   const recipients: BroadcastRecipientResult[] = params.targets.map((t) => ({
@@ -3401,6 +3823,8 @@ export function createBroadcastJob(params: {
     renderedMessage: params.messageTemplate,
     detail: 'Menunggu giliran pengiriman',
     sentAt: null,
+    senderSessionId: null,
+    senderLabel: null,
   }));
   const job: BroadcastJobRecord = {
     id: `bc-${Date.now()}-${randomBytes(2).toString('hex')}`,
@@ -3417,6 +3841,8 @@ export function createBroadcastJob(params: {
     voiceAudioMime: params.voiceAudioMime,
     minIntervalSeconds: Math.max(1, Math.min(300, params.minIntervalSeconds)),
     maxIntervalSeconds: Math.max(1, Math.min(300, params.maxIntervalSeconds)),
+    senderSessionIds: params.senderSessionIds ? [...params.senderSessionIds] : undefined,
+    senderSummary: params.senderSummary ?? null,
     status: 'berjalan',
     totalTargets: recipients.length,
     sentCount: 0,
@@ -3446,6 +3872,8 @@ export function updateBroadcastRecipientResult(
     status: BroadcastRecipientResult['status'];
     renderedMessage: string;
     detail: string;
+    senderSessionId?: string | null;
+    senderLabel?: string | null;
   },
 ): void {
   const job = broadcastStore.jobs.find((j) => j.id === jobId);
@@ -3456,6 +3884,12 @@ export function updateBroadcastRecipientResult(
   rec.renderedMessage = update.renderedMessage;
   rec.detail = update.detail;
   rec.sentAt = new Date().toISOString();
+  if (update.senderSessionId !== undefined) {
+    rec.senderSessionId = update.senderSessionId;
+  }
+  if (update.senderLabel !== undefined) {
+    rec.senderLabel = update.senderLabel;
+  }
 
   job.sentCount = job.recipients.filter((r) => r.status === 'terkirim').length;
   job.failedCount = job.recipients.filter((r) => r.status === 'gagal').length;
@@ -3487,7 +3921,2219 @@ export function deleteBroadcastJob(jobId: string): BroadcastSnapshot {
   return snap;
 }
 
+// --- Unregistered Lead Auto Follow-Up Store ---
 
+const WA_SESSION_DATA_DIR = join(process.cwd(), '.wa-session');
+const LEAD_FOLLOWUP_FILE = join(WA_SESSION_DATA_DIR, 'osn-lead-followups.json');
+
+const leadFollowUpMap = new Map<string, LeadFollowUpRecord>();
+
+function ensureLeadSessionDir(): void {
+  if (!existsSync(WA_SESSION_DATA_DIR)) {
+    mkdirSync(WA_SESSION_DATA_DIR, { recursive: true });
+  }
+}
+
+function loadInitialLeadFollowUps(): void {
+  try {
+    if (existsSync(LEAD_FOLLOWUP_FILE)) {
+      const parsed = JSON.parse(readFileSync(LEAD_FOLLOWUP_FILE, 'utf8')) as LeadFollowUpRecord[];
+      if (Array.isArray(parsed)) {
+        for (const rec of parsed) {
+          if (rec?.jid) {
+            leadFollowUpMap.set(rec.jid, rec);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt follow-up file
+  }
+}
+
+loadInitialLeadFollowUps();
+
+function persistLeadFollowUps(): void {
+  try {
+    ensureLeadSessionDir();
+    const list = Array.from(leadFollowUpMap.values())
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 300);
+    writeFileSync(LEAD_FOLLOWUP_FILE, JSON.stringify(list, null, 2), 'utf8');
+  } catch {
+    // ignore disk errors
+  }
+}
+
+export function getLeadFollowUpSnapshot(
+  enabled = workflowConfigState.autoLeadFollowUpEnabled !== false,
+): LeadFollowUpSnapshot {
+  const records = Array.from(leadFollowUpMap.values()).sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt),
+  );
+  return {
+    enabled,
+    records,
+    activeCount: records.filter((r) => r.status === 'active').length,
+    registeredCount: records.filter((r) => r.status === 'registered').length,
+    completedCount: records.filter((r) => r.status === 'completed').length,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function broadcastLeadFollowUpUpdate(): void {
+  broadcastRealtimeEvent('lead_followups_updated', {
+    snapshot: getLeadFollowUpSnapshot(),
+  });
+}
+
+export function recordLeadInboundForFollowUp(params: {
+  jid: string;
+  displayPhone?: string;
+  rawText?: string;
+  isRegisteredInCbt: boolean;
+  lastOutboundAt?: string | null;
+}): LeadFollowUpRecord | null {
+  const jid = params.jid.trim();
+  if (!jid || jid.endsWith('@g.us') || jid.endsWith('@newsletter') || jid === 'status@broadcast') {
+    return null;
+  }
+  const nowIso = new Date().toISOString();
+  const phoneDigits = normalizeWaPhoneDigits(params.displayPhone || jid);
+  const displayPhone = params.displayPhone?.trim() || (phoneDigits ? `+${phoneDigits}` : jid);
+  const existing = leadFollowUpMap.get(jid);
+  const delays =
+    workflowConfigState.leadFollowUpDelaysMinutes &&
+    workflowConfigState.leadFollowUpDelaysMinutes.length > 0
+      ? workflowConfigState.leadFollowUpDelaysMinutes
+      : DEFAULT_UNREGISTERED_LEAD_FOLLOWUP_MINUTES;
+
+  const optedOut = hasLeadOptedOut(params.rawText ?? '');
+  let nextStatus: LeadFollowUpRecord['status'] = existing?.status ?? 'active';
+  let stoppedReason: string | null | undefined = existing?.stoppedReason ?? null;
+
+  if (params.isRegisteredInCbt) {
+    nextStatus = 'registered';
+    stoppedReason = 'Peserta sudah terdaftar di database CBT OSN';
+  } else if (optedOut) {
+    nextStatus = 'opted_out';
+    stoppedReason = 'Wali meminta berhenti follow-up';
+  } else if (existing?.status === 'completed') {
+    // Re-engaging lead who is still unregistered restarts follow-up cycle politely from step 0
+    nextStatus = 'active';
+    stoppedReason = null;
+  } else if (existing?.status === 'paused') {
+    nextStatus = 'paused';
+  } else {
+    nextStatus = 'active';
+    stoppedReason = null;
+  }
+
+  const nextStep =
+    existing?.status === 'completed' && !params.isRegisteredInCbt && !optedOut
+      ? 0
+      : (existing?.followUpStep ?? 0);
+
+  const delayMins = Math.max(1, delays[Math.min(nextStep, delays.length - 1)] ?? 90);
+  const nextDueAt =
+    nextStatus === 'active'
+      ? new Date(Date.now() + delayMins * 60_000).toISOString()
+      : null;
+
+  const record: LeadFollowUpRecord = {
+    jid,
+    phoneDigits,
+    displayPhone,
+    firstInboundAt: existing?.firstInboundAt || nowIso,
+    lastInboundAt: nowIso,
+    lastFollowUpAt: existing?.lastFollowUpAt ?? null,
+    lastOutboundAt: params.lastOutboundAt ?? existing?.lastOutboundAt ?? nowIso,
+    followUpStep: nextStep,
+    nextDueAt,
+    status: nextStatus,
+    stoppedReason,
+    lastQuerySnippet: (params.rawText || existing?.lastQuerySnippet || '').slice(0, 140),
+    updatedAt: nowIso,
+  };
+
+  leadFollowUpMap.set(jid, record);
+  persistLeadFollowUps();
+  broadcastLeadFollowUpUpdate();
+  return record;
+}
+
+export function markLeadOutboundInteraction(jid: string, outboundIso = new Date().toISOString()): void {
+  const existing = leadFollowUpMap.get(jid);
+  if (!existing) return;
+  existing.lastOutboundAt = outboundIso;
+  existing.updatedAt = outboundIso;
+  leadFollowUpMap.set(jid, existing);
+  persistLeadFollowUps();
+}
+
+export function syncLeadFollowUpsWithCbtDb(
+  participants: SyncedParticipantRecord[],
+): LeadFollowUpSnapshot {
+  let changed = false;
+  const nowIso = new Date().toISOString();
+  const enabled = workflowConfigState.autoLeadFollowUpEnabled !== false;
+  const delays =
+    workflowConfigState.leadFollowUpDelaysMinutes &&
+    workflowConfigState.leadFollowUpDelaysMinutes.length > 0
+      ? workflowConfigState.leadFollowUpDelaysMinutes
+      : DEFAULT_UNREGISTERED_LEAD_FOLLOWUP_MINUTES;
+
+  for (const [jid, rec] of leadFollowUpMap.entries()) {
+    const matched = findSyncedParticipant(participants, {
+      jidOrPhone: rec.displayPhone || jid,
+    });
+    if (matched && rec.status !== 'registered') {
+      leadFollowUpMap.set(jid, {
+        ...rec,
+        status: 'registered',
+        stoppedReason: `Sudah terdaftar (${matched.idPeserta} · ${matched.namaSiswa})`,
+        nextDueAt: null,
+        updatedAt: nowIso,
+      });
+      changed = true;
+    } else if (!matched && rec.status === 'active') {
+      const ev = evaluateUnregisteredLeadFollowUp({
+        record: rec,
+        isRegisteredInCbt: false,
+        nowMs: Date.now(),
+        autoLeadFollowUpEnabled: enabled,
+        delaysMinutes: delays,
+      });
+      if (ev.nextStatus !== rec.status || ev.nextDueAt !== rec.nextDueAt) {
+        leadFollowUpMap.set(jid, {
+          ...rec,
+          status: ev.nextStatus,
+          stoppedReason: ev.stopReason ?? rec.stoppedReason,
+          nextDueAt: ev.nextDueAt,
+        });
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    persistLeadFollowUps();
+    broadcastLeadFollowUpUpdate();
+  }
+  return getLeadFollowUpSnapshot(enabled);
+}
+
+export function getDueUnregisteredLeadFollowUps(nowMs = Date.now()): {
+  record: LeadFollowUpRecord;
+  nextStepToSend: number;
+}[] {
+  const enabled = workflowConfigState.autoLeadFollowUpEnabled !== false;
+  if (!enabled) return [];
+  const bridge = getExternalBridgeSnapshot();
+  const delays =
+    workflowConfigState.leadFollowUpDelaysMinutes &&
+    workflowConfigState.leadFollowUpDelaysMinutes.length > 0
+      ? workflowConfigState.leadFollowUpDelaysMinutes
+      : DEFAULT_UNREGISTERED_LEAD_FOLLOWUP_MINUTES;
+
+  const dueList: { record: LeadFollowUpRecord; nextStepToSend: number }[] = [];
+  for (const rec of leadFollowUpMap.values()) {
+    if (rec.status !== 'active') continue;
+    const isReg = Boolean(
+      findSyncedParticipant(bridge.participants, {
+        jidOrPhone: rec.displayPhone || rec.jid,
+      }),
+    );
+    const ev = evaluateUnregisteredLeadFollowUp({
+      record: rec,
+      isRegisteredInCbt: isReg,
+      nowMs,
+      autoLeadFollowUpEnabled: enabled,
+      delaysMinutes: delays,
+    });
+    if (ev.nextStatus !== rec.status) {
+      leadFollowUpMap.set(rec.jid, {
+        ...rec,
+        status: ev.nextStatus,
+        stoppedReason: ev.stopReason ?? rec.stoppedReason,
+        nextDueAt: ev.nextDueAt,
+        updatedAt: new Date(nowMs).toISOString(),
+      });
+      persistLeadFollowUps();
+      continue;
+    }
+    if (ev.shouldSendNow && ev.nextStepToSend !== null) {
+      dueList.push({ record: rec, nextStepToSend: ev.nextStepToSend });
+    }
+  }
+  return dueList;
+}
+
+export function markLeadFollowUpDispatched(
+  jid: string,
+  stepSent: number,
+  sentIso = new Date().toISOString(),
+): void {
+  const existing = leadFollowUpMap.get(jid);
+  if (!existing) return;
+  const delays =
+    workflowConfigState.leadFollowUpDelaysMinutes &&
+    workflowConfigState.leadFollowUpDelaysMinutes.length > 0
+      ? workflowConfigState.leadFollowUpDelaysMinutes
+      : DEFAULT_UNREGISTERED_LEAD_FOLLOWUP_MINUTES;
+  const nextDone = stepSent >= delays.length;
+  const nextDelayMins = nextDone ? 0 : Math.max(1, delays[stepSent] ?? 1440);
+  leadFollowUpMap.set(jid, {
+    ...existing,
+    followUpStep: stepSent,
+    lastFollowUpAt: sentIso,
+    lastOutboundAt: sentIso,
+    status: nextDone ? 'completed' : 'active',
+    stoppedReason: nextDone ? 'Seluruh tahap follow-up pendaftaran telah terkirim' : null,
+    nextDueAt: nextDone ? null : new Date(Date.parse(sentIso) + nextDelayMins * 60_000).toISOString(),
+    updatedAt: sentIso,
+  });
+  persistLeadFollowUps();
+  broadcastLeadFollowUpUpdate();
+}
+
+export function togglePauseLeadFollowUp(jid: string, paused: boolean): LeadFollowUpSnapshot {
+  const existing = leadFollowUpMap.get(jid);
+  if (!existing) throw new Error('Data lead tidak ditemukan.');
+  if (existing.status === 'registered') {
+    throw new Error('Peserta ini sudah terdaftar di database CBT OSN.');
+  }
+  const nowIso = new Date().toISOString();
+  leadFollowUpMap.set(jid, {
+    ...existing,
+    status: paused ? 'paused' : 'active',
+    stoppedReason: paused ? 'Dijeda manual oleh Admin' : null,
+    nextDueAt: paused ? null : new Date(Date.now() + 60_000).toISOString(),
+    updatedAt: nowIso,
+  });
+  persistLeadFollowUps();
+  const snap = getLeadFollowUpSnapshot();
+  broadcastLeadFollowUpUpdate();
+  return snap;
+}
+
+export function removeLeadFollowUpRecord(jid: string): LeadFollowUpSnapshot {
+  leadFollowUpMap.delete(jid);
+  persistLeadFollowUps();
+  const snap = getLeadFollowUpSnapshot();
+  broadcastLeadFollowUpUpdate();
+  return snap;
+}
+
+// --- Saved Formatted OSN Contacts & Registered Participant Automation Store ---
+
+const REGISTERED_AUTOMATION_FILE = join(WA_SESSION_DATA_DIR, 'osn-participant-automation.json');
+
+interface PersistedParticipantAutomationPayload {
+  contacts: SavedOsnContactRecord[];
+  automations: RegisteredParticipantAutomationRecord[];
+}
+
+const savedOsnContactsMap = new Map<string, SavedOsnContactRecord>();
+const registeredAutomationMap = new Map<string, RegisteredParticipantAutomationRecord>();
+
+function loadInitialParticipantAutomationStore(): void {
+  try {
+    if (existsSync(REGISTERED_AUTOMATION_FILE)) {
+      const parsed = JSON.parse(
+        readFileSync(REGISTERED_AUTOMATION_FILE, 'utf8'),
+      ) as Partial<PersistedParticipantAutomationPayload>;
+      if (Array.isArray(parsed.contacts)) {
+        for (const c of parsed.contacts) {
+          if (c?.key) savedOsnContactsMap.set(c.key, c);
+        }
+      }
+      if (Array.isArray(parsed.automations)) {
+        for (const a of parsed.automations) {
+          if (a?.key) registeredAutomationMap.set(a.key, a);
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt automation file
+  }
+}
+
+loadInitialParticipantAutomationStore();
+
+// --- Auto Follow-Up Peserta Lolos Penyisihan -> Registrasi Payment & Final Ticket Gatekeeping ---
+const FINALIST_FOLLOWUP_FILE = join(WA_SESSION_DATA_DIR, 'osn-finalist-followups.json');
+const finalistClosingFollowUpMap = new Map<string, FinalistClosingFollowUpRecord>();
+const recentFinalistMessagesSent: string[] = [];
+
+function loadInitialFinalistFollowUpStore(): void {
+  try {
+    if (existsSync(FINALIST_FOLLOWUP_FILE)) {
+      const parsed = JSON.parse(readFileSync(FINALIST_FOLLOWUP_FILE, 'utf8'));
+      if (Array.isArray(parsed)) {
+        for (const rec of parsed as FinalistClosingFollowUpRecord[]) {
+          if (rec?.key) finalistClosingFollowUpMap.set(rec.key, rec);
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+}
+
+loadInitialFinalistFollowUpStore();
+
+function persistFinalistFollowUpStore(): void {
+  try {
+    ensureLeadSessionDir();
+    const list = Array.from(finalistClosingFollowUpMap.values())
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 1500);
+    writeFileSync(FINALIST_FOLLOWUP_FILE, JSON.stringify(list, null, 2), 'utf8');
+  } catch {
+    // ignore disk errors
+  }
+}
+
+export function getRecentFinalistFollowUpMessages(): string[] {
+  return [...recentFinalistMessagesSent];
+}
+
+export function getFinalistClosingFollowUpSnapshot(): FinalistClosingFollowUpSnapshot {
+  const records = Array.from(finalistClosingFollowUpMap.values()).sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt),
+  );
+  return {
+    enabled: workflowConfigState.autoFinalistClosingFollowUpEnabled !== false,
+    formUrl: workflowConfigState.finalRegistrationUrl?.trim() || FINAL_TICKET_GATEKEEPING_FORM_URL,
+    delaysMinutes: Array.isArray(workflowConfigState.finalistFollowUpDelaysMinutes)
+      ? [...workflowConfigState.finalistFollowUpDelaysMinutes]
+      : [...DEFAULT_FINALIST_FOLLOWUP_DELAYS_MINUTES],
+    totalPassedPenyisihan: records.length,
+    pendingClosingCount: records.filter(
+      (r) => !r.hasClosedFinal && !r.hasCompletedFinal && r.followUpStatus !== 'paused',
+    ).length,
+    closedFinalCount: records.filter((r) => r.hasClosedFinal).length,
+    completedFinalCount: records.filter((r) => r.hasCompletedFinal).length,
+    totalFollowUpsSent: records.reduce((acc, r) => acc + (r.followUpStep || 0), 0),
+    records,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function broadcastFinalistFollowUpUpdates(): void {
+  broadcastRealtimeEvent('finalist_followup_updated', {
+    snapshot: getFinalistClosingFollowUpSnapshot(),
+  });
+}
+
+export function syncFinalistClosingFollowUps(
+  participants: SyncedParticipantRecord[],
+): FinalistClosingFollowUpSnapshot {
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const autoEnabled = workflowConfigState.autoFinalistClosingFollowUpEnabled !== false;
+  const delays =
+    workflowConfigState.finalistFollowUpDelaysMinutes &&
+    workflowConfigState.finalistFollowUpDelaysMinutes.length > 0
+      ? workflowConfigState.finalistFollowUpDelaysMinutes
+      : DEFAULT_FINALIST_FOLLOWUP_DELAYS_MINUTES;
+
+  let changed = false;
+  let labelTransitionTriggered = false;
+
+  for (const p of participants) {
+    if (!isValidRegisteredParticipantForConfirmation(p)) continue;
+    const phoneDigits = normalizeWaPhoneDigits(p.nomorWa || '');
+    if (phoneDigits.length < 8) continue;
+
+    const passed = isParticipantPassedPenyisihan(p);
+    const hasClosedFinal = hasParticipantClosedFinalTicket(p);
+    const hasCompletedFinal = hasParticipantCompletedFinalRound(p);
+    const prev = finalistClosingFollowUpMap.get(phoneDigits);
+
+    if (!passed && !prev) continue;
+
+    const baseRecord: FinalistClosingFollowUpRecord = {
+      key: phoneDigits,
+      idPeserta: p.idPeserta,
+      phoneDigits,
+      displayPhone: `+${phoneDigits}`,
+      jid: `${phoneDigits}@s.whatsapp.net`,
+      namaSiswa: p.namaSiswa,
+      namaWali: p.namaWali,
+      sekolah: p.sekolah,
+      kategori: p.jenjangKelas,
+      mapel: p.bidang,
+      skorPenyisihan: typeof p.skorTerakhir === 'number' ? p.skorTerakhir : (prev?.skorPenyisihan ?? null),
+      hasClosedFinal,
+      hasCompletedFinal,
+      targetLabel: hasCompletedFinal
+        ? 'Sudah Mengerjakan Babak Final'
+        : hasClosedFinal
+          ? 'Sudah Closing Final'
+          : 'Belum Closing Final',
+      followUpStep: prev?.followUpStep ?? 0,
+      lastFollowUpAt: prev?.lastFollowUpAt ?? null,
+      nextFollowUpDueAt: prev?.nextFollowUpDueAt ?? null,
+      followUpStatus: prev?.followUpStatus ?? 'active',
+      lastMessagePreview: prev?.lastMessagePreview ?? null,
+      lastError: prev?.lastError ?? null,
+      detectedPassedAt: prev?.detectedPassedAt ?? nowIso,
+      updatedAt: nowIso,
+    };
+
+    const ev = evaluateFinalistClosingFollowUp({
+      record: baseRecord,
+      hasClosedFinal,
+      hasCompletedFinal,
+      nowMs,
+      autoEnabled,
+      delaysMinutes: delays,
+    });
+
+    const nextRecord: FinalistClosingFollowUpRecord = {
+      ...baseRecord,
+      followUpStatus: ev.nextStatus,
+      nextFollowUpDueAt: ev.nextDueAt,
+    };
+
+    if (
+      prev &&
+      ((!prev.hasClosedFinal && nextRecord.hasClosedFinal) ||
+        (!prev.hasCompletedFinal && nextRecord.hasCompletedFinal))
+    ) {
+      labelTransitionTriggered = true;
+    }
+
+    if (
+      !prev ||
+      prev.hasClosedFinal !== nextRecord.hasClosedFinal ||
+      prev.hasCompletedFinal !== nextRecord.hasCompletedFinal ||
+      prev.targetLabel !== nextRecord.targetLabel ||
+      prev.followUpStatus !== nextRecord.followUpStatus ||
+      prev.nextFollowUpDueAt !== nextRecord.nextFollowUpDueAt ||
+      prev.idPeserta !== nextRecord.idPeserta
+    ) {
+      finalistClosingFollowUpMap.set(phoneDigits, nextRecord);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    persistFinalistFollowUpStore();
+    broadcastFinalistFollowUpUpdates();
+  }
+
+  // Otomatis perbarui label kontak ("Sudah Closing Final" & "Sudah Mengerjakan Babak Final")
+  if (labelTransitionTriggered || changed) {
+    try {
+      recomputeAllAutoLabels();
+    } catch {
+      // ignore if labels store not yet hydrated during initial bootstrap
+    }
+  }
+
+  return getFinalistClosingFollowUpSnapshot();
+}
+
+export function getDueFinalistClosingFollowUps(nowMs = Date.now()): {
+  record: FinalistClosingFollowUpRecord;
+  participant: SyncedParticipantRecord;
+  nextStepToSend: number;
+}[] {
+  if (workflowConfigState.autoFinalistClosingFollowUpEnabled === false) return [];
+  const delays =
+    workflowConfigState.finalistFollowUpDelaysMinutes &&
+    workflowConfigState.finalistFollowUpDelaysMinutes.length > 0
+      ? workflowConfigState.finalistFollowUpDelaysMinutes
+      : DEFAULT_FINALIST_FOLLOWUP_DELAYS_MINUTES;
+
+  const due: {
+    record: FinalistClosingFollowUpRecord;
+    participant: SyncedParticipantRecord;
+    nextStepToSend: number;
+  }[] = [];
+
+  for (const rec of finalistClosingFollowUpMap.values()) {
+    const participant = findSyncedParticipant(externalBridgeState.participants, {
+      jidOrPhone: rec.displayPhone,
+      idPeserta: rec.idPeserta,
+    });
+    if (!participant) continue;
+    const hasClosedFinal = hasParticipantClosedFinalTicket(participant);
+    const hasCompletedFinal = hasParticipantCompletedFinalRound(participant);
+    const ev = evaluateFinalistClosingFollowUp({
+      record: rec,
+      hasClosedFinal,
+      hasCompletedFinal,
+      nowMs,
+      autoEnabled: true,
+      delaysMinutes: delays,
+    });
+    if (ev.shouldSendNow && ev.nextStepToSend) {
+      due.push({
+        record: rec,
+        participant,
+        nextStepToSend: ev.nextStepToSend,
+      });
+    }
+  }
+  return due;
+}
+
+export function markFinalistFollowUpDispatched(
+  keyOrDigits: string,
+  stepSent: number,
+  messageSent: string,
+  sentIso = new Date().toISOString(),
+): FinalistClosingFollowUpSnapshot {
+  const key = normalizeWaPhoneDigits(keyOrDigits);
+  const existing = finalistClosingFollowUpMap.get(key);
+  if (existing) {
+    const delays =
+      workflowConfigState.finalistFollowUpDelaysMinutes &&
+      workflowConfigState.finalistFollowUpDelaysMinutes.length > 0
+        ? workflowConfigState.finalistFollowUpDelaysMinutes
+        : DEFAULT_FINALIST_FOLLOWUP_DELAYS_MINUTES;
+    const isDone = stepSent >= delays.length;
+    const nextDelayMins = isDone ? 0 : Math.max(1, delays[stepSent] ?? 720);
+    finalistClosingFollowUpMap.set(key, {
+      ...existing,
+      followUpStep: stepSent,
+      lastFollowUpAt: sentIso,
+      followUpStatus: isDone ? 'completed_sequence' : 'active',
+      nextFollowUpDueAt: isDone
+        ? null
+        : new Date(Date.parse(sentIso) + nextDelayMins * 60_000).toISOString(),
+      lastMessagePreview: messageSent.slice(0, 220),
+      lastError: null,
+      updatedAt: sentIso,
+    });
+    if (messageSent.trim()) {
+      recentFinalistMessagesSent.push(messageSent.trim());
+      if (recentFinalistMessagesSent.length > 30) {
+        recentFinalistMessagesSent.splice(0, recentFinalistMessagesSent.length - 30);
+      }
+    }
+    persistFinalistFollowUpStore();
+    broadcastFinalistFollowUpUpdates();
+  }
+  return getFinalistClosingFollowUpSnapshot();
+}
+
+export function updateFinalistFollowUpAction(
+  action: 'pause' | 'resume' | 'reset',
+  keyOrDigits: string,
+): FinalistClosingFollowUpSnapshot {
+  const key = normalizeWaPhoneDigits(keyOrDigits);
+  const existing = finalistClosingFollowUpMap.get(key);
+  if (!existing) {
+    throw new Error('Data finalis tidak ditemukan.');
+  }
+  const nowIso = new Date().toISOString();
+  if (action === 'pause') {
+    finalistClosingFollowUpMap.set(key, {
+      ...existing,
+      followUpStatus: 'paused',
+      nextFollowUpDueAt: null,
+      updatedAt: nowIso,
+    });
+  } else if (action === 'resume') {
+    if (existing.hasClosedFinal || existing.hasCompletedFinal) {
+      throw new Error('Peserta ini sudah Closing Final / menyelesaikan Babak Final.');
+    }
+    finalistClosingFollowUpMap.set(key, {
+      ...existing,
+      followUpStatus: 'active',
+      nextFollowUpDueAt: new Date(Date.now() + 60_000).toISOString(),
+      updatedAt: nowIso,
+    });
+  } else if (action === 'reset') {
+    finalistClosingFollowUpMap.set(key, {
+      ...existing,
+      followUpStep: 0,
+      followUpStatus: existing.hasCompletedFinal
+        ? 'completed_final'
+        : existing.hasClosedFinal
+          ? 'closed_final'
+          : 'active',
+      nextFollowUpDueAt:
+        existing.hasClosedFinal || existing.hasCompletedFinal
+          ? null
+          : new Date(Date.now() + 60_000).toISOString(),
+      updatedAt: nowIso,
+    });
+  }
+  persistFinalistFollowUpStore();
+  broadcastFinalistFollowUpUpdates();
+  return getFinalistClosingFollowUpSnapshot();
+}
+
+function persistParticipantAutomationStore(): void {
+  try {
+    ensureLeadSessionDir();
+    const payload: PersistedParticipantAutomationPayload = {
+      contacts: Array.from(savedOsnContactsMap.values())
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 3000),
+      automations: Array.from(registeredAutomationMap.values())
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 1500),
+    };
+    writeFileSync(REGISTERED_AUTOMATION_FILE, JSON.stringify(payload, null, 2), 'utf8');
+  } catch {
+    // ignore disk errors
+  }
+}
+
+export function getSavedOsnContactsSnapshot(waConnected = false): SavedOsnContactsSnapshot {
+  const contacts = Array.from(savedOsnContactsMap.values()).sort((a, b) =>
+    a.formattedContactName.localeCompare(b.formattedContactName),
+  );
+  return {
+    enabled: workflowConfigState.autoSaveFormattedContactsEnabled !== false,
+    waConnected,
+    totalSaved: contacts.length,
+    syncedToWaCount: contacts.filter((c) => c.syncedToWa).length,
+    contacts,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function getSavedOsnContactByJidOrPhone(
+  jidOrPhone: string,
+): SavedOsnContactRecord | null {
+  const digits = normalizeWaPhoneDigits(jidOrPhone);
+  if (!digits) return null;
+  const direct = savedOsnContactsMap.get(digits);
+  if (direct) return direct;
+  const tail = digits.slice(-9);
+  if (tail.length >= 8) {
+    for (const c of savedOsnContactsMap.values()) {
+      if (c.phoneDigits.endsWith(tail)) return c;
+    }
+  }
+  return null;
+}
+
+export function getRegisteredAutomationSnapshot(): RegisteredParticipantAutomationSnapshot {
+  const records = Array.from(registeredAutomationMap.values()).sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt),
+  );
+  return {
+    autoSaveContactsEnabled: workflowConfigState.autoSaveFormattedContactsEnabled !== false,
+    autoConfirmEnabled: workflowConfigState.autoRegistrationConfirmEnabled !== false,
+    autoSimulasiFollowUpEnabled: workflowConfigState.autoSimulasiFollowUpEnabled !== false,
+    totalValidRegistered: records.filter((r) => r.registrationValid).length,
+    confirmedCount: records.filter((r) => r.registrationConfirmStatus === 'sent').length,
+    pendingConfirmationCount: records.filter(
+      (r) => r.registrationValid && r.registrationConfirmStatus === 'pending',
+    ).length,
+    pendingSimulasiCount: records.filter(
+      (r) =>
+        r.registrationValid &&
+        !r.hasCompletedSimulasi &&
+        (r.simulasiFollowUpStatus === 'active' || r.simulasiFollowUpStatus === 'pending'),
+    ).length,
+    completedSimulasiCount: records.filter((r) => r.hasCompletedSimulasi).length,
+    records,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function broadcastParticipantAutomationUpdates(waConnected = false): void {
+  broadcastRealtimeEvent('saved_contacts_updated', {
+    snapshot: getSavedOsnContactsSnapshot(waConnected),
+  });
+  broadcastRealtimeEvent('registered_automation_updated', {
+    snapshot: getRegisteredAutomationSnapshot(),
+  });
+}
+
+export function upsertSavedLeadContact(params: {
+  jid: string;
+  phoneNumber?: string;
+  firstInboundAt?: string | number;
+  waConnected?: boolean;
+}): SavedOsnContactRecord | null {
+  const digits = normalizeWaPhoneDigits(params.phoneNumber || params.jid);
+  if (digits.length < 8) return null;
+
+  const bridge = getExternalBridgeSnapshot();
+  const matchedRegistered = findSyncedParticipant(bridge.participants, {
+    jidOrPhone: digits,
+  });
+  if (matchedRegistered && isValidRegisteredParticipantForConfirmation(matchedRegistered)) {
+    syncSavedContactsAndRegisteredAutomation(bridge.participants, Boolean(params.waConnected));
+    return savedOsnContactsMap.get(digits) ?? null;
+  }
+
+  const prevContact = savedOsnContactsMap.get(digits);
+  if (prevContact?.contactType === 'registered') {
+    return prevContact;
+  }
+
+  const entryIso =
+    prevContact?.leadFirstInboundAt ||
+    (typeof params.firstInboundAt === 'number'
+      ? new Date(
+          params.firstInboundAt > 0 && params.firstInboundAt < 1_000_000_000_000
+            ? params.firstInboundAt * 1000
+            : params.firstInboundAt,
+        ).toISOString()
+      : params.firstInboundAt) ||
+    new Date().toISOString();
+
+  const leadName = formatWibLeadContactName(entryIso);
+  if (
+    prevContact &&
+    prevContact.contactType === 'lead' &&
+    prevContact.formattedContactName === leadName
+  ) {
+    return prevContact;
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextRecord: SavedOsnContactRecord = {
+    key: digits,
+    phoneDigits: digits,
+    displayPhone: `+${digits}`,
+    jid: params.jid.includes('@') ? params.jid : `${digits}@s.whatsapp.net`,
+    contactType: 'lead',
+    leadFirstInboundAt: entryIso,
+    idPeserta: 'LEAD-BARU',
+    namaSiswa: leadName,
+    namaWali: 'Ayah/Bunda',
+    sekolah: 'Calon Peserta (Lead Baru)',
+    kategori: 'LEAD',
+    mapel: 'OSN 2026',
+    formattedContactName: leadName,
+    syncedToWa: Boolean(prevContact?.syncedToWa && prevContact.waSyncedName === leadName),
+    waSyncedName: prevContact?.waSyncedName ?? null,
+    waSyncedAt: prevContact?.waSyncedAt ?? null,
+    updatedAt: nowIso,
+  };
+
+  savedOsnContactsMap.set(digits, nextRecord);
+  persistParticipantAutomationStore();
+  broadcastRealtimeEvent('saved_contacts_updated', {
+    snapshot: getSavedOsnContactsSnapshot(Boolean(params.waConnected)),
+  });
+  return nextRecord;
+}
+
+export function syncSavedContactsAndRegisteredAutomation(
+  participants: SyncedParticipantRecord[],
+  waConnected = false,
+): {
+  contactsSnapshot: SavedOsnContactsSnapshot;
+  automationSnapshot: RegisteredParticipantAutomationSnapshot;
+} {
+  const nowIso = new Date().toISOString();
+  const delays =
+    workflowConfigState.simulasiFollowUpDelaysMinutes &&
+    workflowConfigState.simulasiFollowUpDelaysMinutes.length > 0
+      ? workflowConfigState.simulasiFollowUpDelaysMinutes
+      : DEFAULT_SIMULASI_FOLLOWUP_MINUTES;
+  const autoSimEnabled = workflowConfigState.autoSimulasiFollowUpEnabled !== false;
+  let changed = false;
+
+  for (const p of participants) {
+    if (!isValidRegisteredParticipantForConfirmation(p)) continue;
+    const phoneDigits = normalizeWaPhoneDigits(p.nomorWa || '');
+    if (phoneDigits.length < 8) continue;
+
+    const jid = `${phoneDigits}@s.whatsapp.net`;
+    const displayPhone = `+${phoneDigits}`;
+    const formattedName = formatOsnParticipantContactName(p);
+    const prevContact = savedOsnContactsMap.get(phoneDigits);
+    const needsWaResync =
+      !prevContact || prevContact.waSyncedName !== formattedName || !prevContact.syncedToWa;
+
+    if (
+      !prevContact ||
+      prevContact.contactType !== 'registered' ||
+      prevContact.formattedContactName !== formattedName ||
+      prevContact.idPeserta !== p.idPeserta ||
+      prevContact.namaSiswa !== p.namaSiswa
+    ) {
+      savedOsnContactsMap.set(phoneDigits, {
+        key: phoneDigits,
+        phoneDigits,
+        displayPhone,
+        jid,
+        contactType: 'registered',
+        leadFirstInboundAt: prevContact?.leadFirstInboundAt ?? null,
+        idPeserta: p.idPeserta,
+        namaSiswa: p.namaSiswa,
+        namaWali: p.namaWali,
+        sekolah: p.sekolah,
+        kategori: p.jenjangKelas,
+        mapel: p.bidang,
+        formattedContactName: formattedName,
+        syncedToWa: Boolean(prevContact?.syncedToWa && prevContact.waSyncedName === formattedName),
+        waSyncedName: prevContact?.waSyncedName ?? null,
+        waSyncedAt: needsWaResync ? prevContact?.waSyncedAt ?? null : prevContact?.waSyncedAt ?? null,
+        updatedAt: nowIso,
+      });
+      changed = true;
+    }
+
+    const doneSimulasi = hasParticipantCompletedRound(p, 'simulasi');
+    const prevAuto = registeredAutomationMap.get(phoneDigits);
+    const registeredAt = prevAuto?.registeredAt || p.updatedAt || nowIso;
+    const baseRecord: RegisteredParticipantAutomationRecord = {
+      key: phoneDigits,
+      idPeserta: p.idPeserta,
+      phoneDigits,
+      displayPhone,
+      jid,
+      namaSiswa: p.namaSiswa,
+      namaWali: p.namaWali,
+      sekolah: p.sekolah,
+      kategori: p.jenjangKelas,
+      mapel: p.bidang,
+      formattedContactName: formattedName,
+      registrationValid: true,
+      registrationConfirmedAt: prevAuto?.registrationConfirmedAt ?? null,
+      registrationConfirmStatus: prevAuto?.registrationConfirmStatus ?? 'pending',
+      hasCompletedSimulasi: doneSimulasi,
+      simulasiFollowUpStep: prevAuto?.simulasiFollowUpStep ?? 0,
+      lastSimulasiFollowUpAt: prevAuto?.lastSimulasiFollowUpAt ?? null,
+      nextSimulasiFollowUpDueAt: prevAuto?.nextSimulasiFollowUpDueAt ?? null,
+      simulasiFollowUpStatus: prevAuto?.simulasiFollowUpStatus ?? 'active',
+      lastError: prevAuto?.lastError ?? null,
+      registeredAt,
+      updatedAt: nowIso,
+    };
+
+    const ev = evaluateRegisteredSimulasiFollowUp({
+      record: baseRecord,
+      hasCompletedSimulasi: doneSimulasi,
+      nowMs: Date.now(),
+      autoSimulasiFollowUpEnabled: autoSimEnabled,
+      delaysMinutes: delays,
+    });
+
+    const nextRecord: RegisteredParticipantAutomationRecord = {
+      ...baseRecord,
+      simulasiFollowUpStatus: ev.nextStatus,
+      nextSimulasiFollowUpDueAt: ev.nextDueAt,
+    };
+
+    if (
+      !prevAuto ||
+      prevAuto.formattedContactName !== nextRecord.formattedContactName ||
+      prevAuto.hasCompletedSimulasi !== nextRecord.hasCompletedSimulasi ||
+      prevAuto.simulasiFollowUpStatus !== nextRecord.simulasiFollowUpStatus ||
+      prevAuto.nextSimulasiFollowUpDueAt !== nextRecord.nextSimulasiFollowUpDueAt ||
+      prevAuto.idPeserta !== nextRecord.idPeserta
+    ) {
+      registeredAutomationMap.set(phoneDigits, nextRecord);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    persistParticipantAutomationStore();
+    broadcastParticipantAutomationUpdates(waConnected);
+  }
+
+  // Sinkronkan juga status database Lead Lama (ubah nama kontak & label bila sudah mendaftar di CBT)
+  syncLegacyFollowUpWithCbtDb(participants, waConnected);
+
+  // Sinkronkan juga peserta LOLOS Babak Penyisihan -> Auto Follow-Up Registrasi Payment & Final Ticket Gatekeeping
+  syncFinalistClosingFollowUps(participants);
+
+  return {
+    contactsSnapshot: getSavedOsnContactsSnapshot(waConnected),
+    automationSnapshot: getRegisteredAutomationSnapshot(),
+  };
+}
+
+// Initial hydration once externalBridgeState & participant automation files are loaded
+for (const leadRec of leadFollowUpMap.values()) {
+  if (leadRec.status !== 'registered') {
+    upsertSavedLeadContact({
+      jid: leadRec.jid,
+      phoneNumber: leadRec.displayPhone,
+      firstInboundAt: leadRec.firstInboundAt,
+    });
+  }
+}
+syncSavedContactsAndRegisteredAutomation(externalBridgeState.participants);
+
+export function markWaContactSynced(
+  keyOrDigits: string,
+  syncedName: string,
+  waConnected = true,
+): void {
+  const key = normalizeWaPhoneDigits(keyOrDigits);
+  const existing = savedOsnContactsMap.get(key);
+  if (!existing) return;
+  const nowIso = new Date().toISOString();
+  savedOsnContactsMap.set(key, {
+    ...existing,
+    syncedToWa: true,
+    waSyncedName: syncedName,
+    waSyncedAt: nowIso,
+    updatedAt: nowIso,
+  });
+  persistParticipantAutomationStore();
+  broadcastRealtimeEvent('saved_contacts_updated', {
+    snapshot: getSavedOsnContactsSnapshot(waConnected),
+  });
+}
+
+export function getRegisteredAutomationRecordByKey(
+  keyOrDigits: string,
+): RegisteredParticipantAutomationRecord | null {
+  const key = normalizeWaPhoneDigits(keyOrDigits);
+  return registeredAutomationMap.get(key) ?? null;
+}
+
+export function markRegistrationConfirmed(
+  keyOrDigits: string,
+  status: 'sent' | 'failed',
+  error?: string | null,
+): RegisteredParticipantAutomationSnapshot {
+  const key = normalizeWaPhoneDigits(keyOrDigits);
+  const existing = registeredAutomationMap.get(key);
+  if (existing) {
+    const nowIso = new Date().toISOString();
+    const delays =
+      workflowConfigState.simulasiFollowUpDelaysMinutes &&
+      workflowConfigState.simulasiFollowUpDelaysMinutes.length > 0
+        ? workflowConfigState.simulasiFollowUpDelaysMinutes
+        : DEFAULT_SIMULASI_FOLLOWUP_MINUTES;
+    const firstDelay = Math.max(1, delays[0] ?? 120);
+    registeredAutomationMap.set(key, {
+      ...existing,
+      registrationConfirmStatus: status,
+      registrationConfirmedAt: status === 'sent' ? nowIso : existing.registrationConfirmedAt,
+      lastError: status === 'failed' ? (error ?? 'Gagal mengirim konfirmasi') : null,
+      nextSimulasiFollowUpDueAt:
+        !existing.hasCompletedSimulasi && existing.simulasiFollowUpStep === 0 && status === 'sent'
+          ? new Date(Date.now() + firstDelay * 60_000).toISOString()
+          : existing.nextSimulasiFollowUpDueAt,
+      updatedAt: nowIso,
+    });
+    persistParticipantAutomationStore();
+    broadcastParticipantAutomationUpdates();
+  }
+  return getRegisteredAutomationSnapshot();
+}
+
+export function getDueRegisteredSimulasiFollowUps(nowMs = Date.now()): {
+  record: RegisteredParticipantAutomationRecord;
+  participant: SyncedParticipantRecord;
+  nextStepToSend: number;
+}[] {
+  if (workflowConfigState.autoSimulasiFollowUpEnabled === false) return [];
+  const delays =
+    workflowConfigState.simulasiFollowUpDelaysMinutes &&
+    workflowConfigState.simulasiFollowUpDelaysMinutes.length > 0
+      ? workflowConfigState.simulasiFollowUpDelaysMinutes
+      : DEFAULT_SIMULASI_FOLLOWUP_MINUTES;
+
+  const due: {
+    record: RegisteredParticipantAutomationRecord;
+    participant: SyncedParticipantRecord;
+    nextStepToSend: number;
+  }[] = [];
+
+  for (const rec of registeredAutomationMap.values()) {
+    const participant = findSyncedParticipant(externalBridgeState.participants, {
+      jidOrPhone: rec.displayPhone,
+      idPeserta: rec.idPeserta,
+    });
+    if (!participant || !isValidRegisteredParticipantForConfirmation(participant)) continue;
+
+    const doneSim = hasParticipantCompletedRound(participant, 'simulasi');
+    const ev = evaluateRegisteredSimulasiFollowUp({
+      record: rec,
+      hasCompletedSimulasi: doneSim,
+      nowMs,
+      autoSimulasiFollowUpEnabled: true,
+      delaysMinutes: delays,
+    });
+
+    if (doneSim || ev.nextStatus !== rec.simulasiFollowUpStatus) {
+      registeredAutomationMap.set(rec.key, {
+        ...rec,
+        hasCompletedSimulasi: doneSim,
+        simulasiFollowUpStatus: ev.nextStatus,
+        nextSimulasiFollowUpDueAt: ev.nextDueAt,
+        updatedAt: new Date(nowMs).toISOString(),
+      });
+      persistParticipantAutomationStore();
+    }
+
+    if (ev.shouldSendNow && ev.nextStepToSend !== null) {
+      due.push({
+        record: rec,
+        participant,
+        nextStepToSend: ev.nextStepToSend,
+      });
+    }
+  }
+
+  return due;
+}
+
+export function markSimulasiFollowUpDispatched(
+  keyOrDigits: string,
+  stepSent: number,
+  sentIso = new Date().toISOString(),
+): RegisteredParticipantAutomationSnapshot {
+  const key = normalizeWaPhoneDigits(keyOrDigits);
+  const existing = registeredAutomationMap.get(key);
+  if (existing) {
+    const delays =
+      workflowConfigState.simulasiFollowUpDelaysMinutes &&
+      workflowConfigState.simulasiFollowUpDelaysMinutes.length > 0
+        ? workflowConfigState.simulasiFollowUpDelaysMinutes
+        : DEFAULT_SIMULASI_FOLLOWUP_MINUTES;
+    const isDone = stepSent >= delays.length;
+    const nextDelayMins = isDone ? 0 : Math.max(1, delays[stepSent] ?? 720);
+    registeredAutomationMap.set(key, {
+      ...existing,
+      simulasiFollowUpStep: stepSent,
+      lastSimulasiFollowUpAt: sentIso,
+      simulasiFollowUpStatus: isDone ? 'completed' : 'active',
+      nextSimulasiFollowUpDueAt: isDone
+        ? null
+        : new Date(Date.parse(sentIso) + nextDelayMins * 60_000).toISOString(),
+      lastError: null,
+      updatedAt: sentIso,
+    });
+    persistParticipantAutomationStore();
+    broadcastParticipantAutomationUpdates();
+  }
+  return getRegisteredAutomationSnapshot();
+}
+
+export function togglePauseRegisteredSimulasiFollowUp(
+  keyOrDigits: string,
+  paused: boolean,
+): RegisteredParticipantAutomationSnapshot {
+  const key = normalizeWaPhoneDigits(keyOrDigits);
+  const existing = registeredAutomationMap.get(key);
+  if (!existing) {
+    throw new Error('Data peserta terdaftar tidak ditemukan.');
+  }
+  if (existing.hasCompletedSimulasi) {
+    throw new Error('Peserta ini sudah mengerjakan Babak Simulasi.');
+  }
+  const nowIso = new Date().toISOString();
+  registeredAutomationMap.set(key, {
+    ...existing,
+    simulasiFollowUpStatus: paused ? 'paused' : 'active',
+    nextSimulasiFollowUpDueAt: paused ? null : new Date(Date.now() + 60_000).toISOString(),
+    updatedAt: nowIso,
+  });
+  persistParticipantAutomationStore();
+  broadcastParticipantAutomationUpdates();
+  return getRegisteredAutomationSnapshot();
+}
+
+// --- List Data Pendaftaran Manual WA Store ---
+
+const MANUAL_WA_REG_FILE = join(WA_SESSION_DATA_DIR, 'osn-manual-wa-registrations.json');
+const manualWaRegistrationsMap = new Map<string, ManualWaRegistrationRecord>();
+
+function loadInitialManualWaRegistrations(): void {
+  try {
+    if (existsSync(MANUAL_WA_REG_FILE)) {
+      const parsed = JSON.parse(readFileSync(MANUAL_WA_REG_FILE, 'utf8'));
+      if (Array.isArray(parsed)) {
+        for (const rec of parsed as ManualWaRegistrationRecord[]) {
+          if (rec?.id) manualWaRegistrationsMap.set(rec.id, rec);
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+
+  // Backfill any existing participantStateMap records marked as manual WA registered
+  let backfilled = false;
+  for (const st of participantStateMap.values()) {
+    if (!st.isManualWaRegistered) continue;
+    const digits = normalizeWaPhoneDigits(st.manualRegistrationData?.nomorWa || st.jidOrPhone);
+    if (!digits) continue;
+    const existsAlready = Array.from(manualWaRegistrationsMap.values()).some(
+      (r) => r.phoneDigits === digits,
+    );
+    if (existsAlready) continue;
+    const nowIso = st.manualRegistrationData?.submittedAt || st.updatedAt || new Date().toISOString();
+    const id = `manwa_${digits}`;
+    manualWaRegistrationsMap.set(id, {
+      id,
+      key: digits,
+      phoneDigits: digits,
+      displayPhone: `+${digits}`,
+      jid: st.jidOrPhone.includes('@') ? st.jidOrPhone : `${digits}@s.whatsapp.net`,
+      namaAnak: st.manualRegistrationData?.namaSiswa || st.namaSiswa || '-',
+      namaWali: st.manualRegistrationData?.namaWali || st.namaWali || 'Ayah/Bunda',
+      sekolah: st.manualRegistrationData?.sekolah || '-',
+      jenjangKelas: st.manualRegistrationData?.jenjangKelas || st.jenjangKelas || '-',
+      mapel: st.manualRegistrationData?.mapel || 'OSN',
+      alamat: st.manualRegistrationData?.domisili || '-',
+      status: 'baru',
+      catatan: 'Otomatis tercatat dari format chat WA',
+      source: 'wa_auto',
+      registeredAt: nowIso,
+      updatedAt: nowIso,
+    });
+    backfilled = true;
+  }
+  if (backfilled) {
+    persistManualWaRegistrations();
+  }
+}
+
+function persistManualWaRegistrations(): void {
+  try {
+    ensureLeadSessionDir();
+    const rows = Array.from(manualWaRegistrationsMap.values()).sort((a, b) =>
+      b.registeredAt.localeCompare(a.registeredAt),
+    );
+    writeFileSync(MANUAL_WA_REG_FILE, JSON.stringify(rows, null, 2), 'utf8');
+  } catch {
+    // ignore disk errors
+  }
+}
+
+export function getManualWaRegistrationsSnapshot(): ManualWaRegistrationsSnapshot {
+  const bridge = getExternalBridgeSnapshot();
+  let autoUpgraded = false;
+  for (const rec of manualWaRegistrationsMap.values()) {
+    if (rec.status !== 'terdaftar_cbt' && rec.phoneDigits) {
+      const matched = findSyncedParticipant(bridge.participants, {
+        jidOrPhone: rec.phoneDigits,
+        namaSiswa: rec.namaAnak !== '-' ? rec.namaAnak : undefined,
+      });
+      if (matched && isValidRegisteredParticipantForConfirmation(matched)) {
+        rec.status = 'terdaftar_cbt';
+        rec.catatan = rec.catatan || `Sudah sinkron CBT (${matched.idPeserta})`;
+        rec.updatedAt = new Date().toISOString();
+        autoUpgraded = true;
+      }
+    }
+  }
+  if (autoUpgraded) {
+    persistManualWaRegistrations();
+  }
+
+  const records = Array.from(manualWaRegistrationsMap.values()).sort((a, b) =>
+    b.registeredAt.localeCompare(a.registeredAt),
+  );
+  return {
+    totalCount: records.length,
+    baruCount: records.filter((r) => r.status === 'baru').length,
+    diprosesCount: records.filter((r) => r.status === 'diproses').length,
+    terdaftarCount: records.filter((r) => r.status === 'terdaftar_cbt').length,
+    records,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function upsertManualWaRegistration(input: {
+  id?: string;
+  jidOrPhone?: string;
+  phoneNumber: string;
+  namaAnak: string;
+  namaWali?: string;
+  sekolah?: string;
+  jenjangKelas?: string;
+  mapel?: string;
+  alamat?: string;
+  status?: ManualWaRegistrationStatus;
+  catatan?: string;
+  source?: 'wa_auto' | 'manual_input';
+}): ManualWaRegistrationRecord {
+  const digits = normalizeWaPhoneDigits(input.phoneNumber || input.jidOrPhone || '');
+  const key = digits || `custom_${Date.now()}`;
+  const existing =
+    (input.id ? manualWaRegistrationsMap.get(input.id) : undefined) ||
+    Array.from(manualWaRegistrationsMap.values()).find(
+      (r) =>
+        r.phoneDigits === digits &&
+        (r.namaAnak.toLowerCase() === (input.namaAnak || '').trim().toLowerCase() ||
+          r.namaAnak === '-' ||
+          !(input.namaAnak || '').trim()),
+    );
+
+  const nowIso = new Date().toISOString();
+  const id = existing?.id || input.id || `manwa_${key}_${randomBytes(3).toString('hex')}`;
+  const cleanStr = (val?: string, prev?: string, fallback = '-') => {
+    const t = (val || '').trim();
+    if (t && t !== '-') return t;
+    if (prev && prev !== '-') return prev;
+    return fallback;
+  };
+
+  const record: ManualWaRegistrationRecord = {
+    id,
+    key,
+    phoneDigits: digits,
+    displayPhone: digits ? `+${digits}` : input.phoneNumber.trim() || '-',
+    jid: input.jidOrPhone?.includes('@')
+      ? input.jidOrPhone
+      : digits
+        ? `${digits}@s.whatsapp.net`
+        : '',
+    namaAnak: cleanStr(input.namaAnak, existing?.namaAnak, '-'),
+    namaWali: cleanStr(input.namaWali, existing?.namaWali, 'Ayah/Bunda'),
+    sekolah: cleanStr(input.sekolah, existing?.sekolah, '-'),
+    jenjangKelas: cleanStr(input.jenjangKelas, existing?.jenjangKelas, '-'),
+    mapel: cleanStr(input.mapel, existing?.mapel, 'OSN'),
+    alamat: cleanStr(input.alamat, existing?.alamat, '-'),
+    status: input.status || existing?.status || 'baru',
+    catatan:
+      input.catatan !== undefined
+        ? input.catatan.trim()
+        : existing?.catatan ||
+          (input.source === 'wa_auto' ? 'Otomatis tercatat dari format chat WA' : ''),
+    source: input.source || existing?.source || 'manual_input',
+    registeredAt: existing?.registeredAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  manualWaRegistrationsMap.set(id, record);
+  persistManualWaRegistrations();
+  broadcastRealtimeEvent('manual_registrations_updated', {
+    snapshot: getManualWaRegistrationsSnapshot(),
+  });
+  return record;
+}
+
+export function updateManualWaRegistration(
+  id: string,
+  patch: Partial<
+    Pick<
+      ManualWaRegistrationRecord,
+      'namaAnak' | 'namaWali' | 'phoneDigits' | 'displayPhone' | 'sekolah' | 'jenjangKelas' | 'mapel' | 'alamat' | 'status' | 'catatan'
+    >
+  >,
+): ManualWaRegistrationRecord {
+  const existing = manualWaRegistrationsMap.get(id);
+  if (!existing) {
+    throw new Error('Data pendaftaran manual WA tidak ditemukan.');
+  }
+  const nextDigits =
+    patch.displayPhone || patch.phoneDigits
+      ? normalizeWaPhoneDigits(patch.displayPhone || patch.phoneDigits || '')
+      : existing.phoneDigits;
+
+  const updated: ManualWaRegistrationRecord = {
+    ...existing,
+    namaAnak: patch.namaAnak !== undefined ? patch.namaAnak.trim() || '-' : existing.namaAnak,
+    namaWali: patch.namaWali !== undefined ? patch.namaWali.trim() || 'Ayah/Bunda' : existing.namaWali,
+    phoneDigits: nextDigits || existing.phoneDigits,
+    displayPhone: nextDigits ? `+${nextDigits}` : existing.displayPhone,
+    sekolah: patch.sekolah !== undefined ? patch.sekolah.trim() || '-' : existing.sekolah,
+    jenjangKelas: patch.jenjangKelas !== undefined ? patch.jenjangKelas.trim() || '-' : existing.jenjangKelas,
+    mapel: patch.mapel !== undefined ? patch.mapel.trim() || 'OSN' : existing.mapel,
+    alamat: patch.alamat !== undefined ? patch.alamat.trim() || '-' : existing.alamat,
+    status: patch.status ?? existing.status,
+    catatan: patch.catatan !== undefined ? patch.catatan.trim() : existing.catatan,
+    updatedAt: new Date().toISOString(),
+  };
+
+  manualWaRegistrationsMap.set(id, updated);
+  persistManualWaRegistrations();
+  broadcastRealtimeEvent('manual_registrations_updated', {
+    snapshot: getManualWaRegistrationsSnapshot(),
+  });
+  return updated;
+}
+
+export function deleteManualWaRegistration(id: string): ManualWaRegistrationsSnapshot {
+  manualWaRegistrationsMap.delete(id);
+  persistManualWaRegistrations();
+  const snap = getManualWaRegistrationsSnapshot();
+  broadcastRealtimeEvent('manual_registrations_updated', { snapshot: snap });
+  return snap;
+}
+
+loadInitialManualWaRegistrations();
+
+// --- Follow-Up Lead Lama (Database Peserta Sebelumnya) Store ---
+
+const LEGACY_FOLLOWUP_STORE_FILE = join(WA_SESSION_DATA_DIR, 'osn-legacy-followup-store.json');
+const LEGACY_FOLLOWUP_IMAGES_FILE = join(WA_SESSION_DATA_DIR, 'osn-legacy-followup-images.json');
+const LEGACY_SEED_JSON_PATH = join(process.cwd(), 'src', 'data', 'legacy-participants-event2.json');
+
+interface PersistedLegacyFollowUpStore {
+  config: LegacyFollowUpConfig;
+  contacts: LegacyFollowUpContact[];
+  logs: LegacyFollowUpLog[];
+}
+
+function createDefaultLegacyFollowUpConfig(): LegacyFollowUpConfig {
+  const nowIso = new Date().toISOString();
+  return {
+    enabled: false, // WAJIB Standby Aman secara default agar tidak langsung mengirim ke peserta
+    dailyLimit: 35,
+    minDelaySeconds: 180,
+    maxDelaySeconds: 420,
+    activeHoursStart: '08:00',
+    activeHoursEnd: '20:30',
+    respectActiveHours: true,
+    restAfterCount: 10,
+    restMinutes: 20,
+    useAiUniqueRewrite: true,
+    requirePromoImage: true,
+    seasonLabel: 'Season Bulan Ini',
+    sentTodayCount: 0,
+    sentTodayDateWib: getWibDateKey(Date.now()),
+    batchSentSinceRest: 0,
+    restUntilIso: null,
+    nextRunAt: null,
+    lastRunAt: null,
+    lastRunSummary:
+      'Database peserta sebelumnya & 19 poster promosi bergantian siap. Klik Mulai Follow-Up Aman kapan pun siap.',
+    consecutiveErrors: 0,
+    rotationCursor: 0,
+    updatedAt: nowIso,
+  };
+}
+
+function createDefaultLegacyPromoImages(): LegacyFollowUpImageAsset[] {
+  const uploadedAt = new Date().toISOString();
+  const entries: { id: string; name: string; file: string; mimeType: string }[] = [
+    {
+      id: 'promo_osn_01',
+      name: 'Poster 01 - Keluarga Juara Nasional (Gratis)',
+      file: 'Gemini_Generated_Image_i0le3zi0le3zi0le_3af34847.jpeg',
+      mimeType: 'image/jpeg',
+    },
+    {
+      id: 'promo_osn_02',
+      name: 'Poster 02 - Hijau Emas OSN Gratis',
+      file: 'Gemini_Generated_Image_jos5uxjos5uxjos5_6369da77.jpeg',
+      mimeType: 'image/jpeg',
+    },
+    {
+      id: 'promo_osn_03',
+      name: 'Poster 03 - Ayah & Bunda Anak Kita Bisa Juara',
+      file: 'Gemini_Generated_Image_tnzi1ktnzi1ktnzi__1__781786a0.jpeg',
+      mimeType: 'image/jpeg',
+    },
+    {
+      id: 'promo_osn_04',
+      name: 'Poster 04 - Ayah Siap Anak Juara (Oranye)',
+      file: 'Gemini_Generated_Image_k2l3uqk2l3uqk2l3_72d92d95.jpeg',
+      mimeType: 'image/jpeg',
+    },
+    {
+      id: 'promo_osn_05',
+      name: 'Poster 05 - Anak Juara Bundapun Bangga (Stadion)',
+      file: 'Gemini_Generated_Image_bm6uebbm6uebbm6u_5b5e9531.jpeg',
+      mimeType: 'image/jpeg',
+    },
+    {
+      id: 'promo_osn_06',
+      name: 'Poster 06 - Anak Juara Bundapun Bangga (Biru)',
+      file: 'Gemini_Generated_Image_1gil9g1gil9g1gil_6237ed23.jpeg',
+      mimeType: 'image/jpeg',
+    },
+    {
+      id: 'promo_osn_07',
+      name: 'Poster 07 - Ajang Prestasi & Talenta Anak Indonesia',
+      file: 'Gemini_Generated_Image_of762vof762vof76_4fa23777.jpeg',
+      mimeType: 'image/jpeg',
+    },
+    {
+      id: 'promo_osn_08',
+      name: 'Poster 08 - Raih Prestasi Terbaikmu di OSN',
+      file: 'Poster_Olimpiade_OSN_Gratis_Indonesia_e1ab73db.png',
+      mimeType: 'image/png',
+    },
+    {
+      id: 'promo_osn_09',
+      name: 'Poster 09 - Flyer OSN Gratis Final 4 Juara',
+      file: 'flyer_osn_gratis_final_ecc29aff.png',
+      mimeType: 'image/png',
+    },
+    {
+      id: 'promo_osn_10',
+      name: 'Poster 10 - Podium Juara 1-2-3 Ungu',
+      file: 'ChatGPT_Image_2_Agu_2026__00.09.09__10__a3536590.png',
+      mimeType: 'image/png',
+    },
+    {
+      id: 'promo_osn_11',
+      name: 'Poster 11 - Kompetisi Matematika Sains & Bahasa',
+      file: 'ChatGPT_Image_2_Agu_2026__00.09.09__9__8302b975.png',
+      mimeType: 'image/png',
+    },
+    {
+      id: 'promo_osn_12',
+      name: 'Poster 12 - Buktikan Kemampuanmu Oranye Hitam',
+      file: 'ChatGPT_Image_2_Agu_2026__00.09.09__8__58eb0ae5.png',
+      mimeType: 'image/png',
+    },
+    {
+      id: 'promo_osn_13',
+      name: 'Poster 13 - Edisi Emas Bergengsi OSN',
+      file: 'ChatGPT_Image_2_Agu_2026__00.09.08__3__1a77f93a.png',
+      mimeType: 'image/png',
+    },
+    {
+      id: 'promo_osn_14',
+      name: 'Poster 14 - Ilustrasi Pastel Yuk Ikut OSN',
+      file: 'ChatGPT_Image_2_Agu_2026__00.09.09__7__9a05ce72.png',
+      mimeType: 'image/png',
+    },
+    {
+      id: 'promo_osn_15',
+      name: 'Poster 15 - Podium Modern Navy Pendaftaran Dibuka',
+      file: 'ChatGPT_Image_2_Agu_2026__00.09.09__6__d5d1f3ac.png',
+      mimeType: 'image/png',
+    },
+    {
+      id: 'promo_osn_16',
+      name: 'Poster 16 - Berprestasi Hari Ini Memimpin Esok Hari',
+      file: 'ChatGPT_Image_2_Agu_2026__00.09.08__1__a9f560e7.png',
+      mimeType: 'image/png',
+    },
+    {
+      id: 'promo_osn_17',
+      name: 'Poster 17 - Ceria Edukatif Belajar Bertanding',
+      file: 'ChatGPT_Image_2_Agu_2026__00.09.08__4__e022cb6c.png',
+      mimeType: 'image/png',
+    },
+    {
+      id: 'promo_osn_18',
+      name: 'Poster 18 - Merah Putih Asah Prestasi Raih Juara',
+      file: 'ChatGPT_Image_2_Agu_2026__00.09.08__2__e67f9828.png',
+      mimeType: 'image/png',
+    },
+    {
+      id: 'promo_osn_19',
+      name: 'Poster 19 - Kompetisi Cerdas Generasi Masa Depan',
+      file: 'ChatGPT_Image_2_Agu_2026__00.09.08__5__b66ee147.png',
+      mimeType: 'image/png',
+    },
+  ];
+  return entries.map((e) => ({
+    id: e.id,
+    name: e.name,
+    mimeType: e.mimeType,
+    dataUrl: `/assets/aistudio/${e.file}`,
+    enabled: true,
+    usedCount: 0,
+    uploadedAt,
+  }));
+}
+
+let legacyFollowUpConfig: LegacyFollowUpConfig = createDefaultLegacyFollowUpConfig();
+let legacyFollowUpLogs: LegacyFollowUpLog[] = [];
+let legacyFollowUpImages: LegacyFollowUpImageAsset[] = [];
+
+function appendLegacyFollowUpLogInternal(
+  entry: Omit<LegacyFollowUpLog, 'id' | 'timestamp'>,
+): void {
+  legacyFollowUpLogs.unshift({
+    ...entry,
+    id: `lfu_${Date.now()}_${randomBytes(3).toString('hex')}`,
+    timestamp: new Date().toISOString(),
+  });
+  if (legacyFollowUpLogs.length > 300) {
+    legacyFollowUpLogs = legacyFollowUpLogs.slice(0, 300);
+  }
+}
+
+function persistLegacyFollowUpStore(): void {
+  try {
+    ensureLeadSessionDir();
+    const payload: PersistedLegacyFollowUpStore = {
+      config: legacyFollowUpConfig,
+      contacts: Array.from(legacyFollowUpContactsByPhone.values()).sort(
+        (a, b) => a.sequenceNumber - b.sequenceNumber,
+      ),
+      logs: legacyFollowUpLogs.slice(0, 300),
+    };
+    writeFileSync(LEGACY_FOLLOWUP_STORE_FILE, JSON.stringify(payload), 'utf8');
+  } catch {
+    // ignore disk errors
+  }
+}
+
+function persistLegacyFollowUpImages(): void {
+  try {
+    ensureLeadSessionDir();
+    writeFileSync(LEGACY_FOLLOWUP_IMAGES_FILE, JSON.stringify(legacyFollowUpImages), 'utf8');
+  } catch {
+    // ignore disk errors
+  }
+}
+
+function loadLegacySeedContactsFromDisk(): LegacyFollowUpContact[] {
+  try {
+    if (Array.isArray(legacyEvent2SeedData) && legacyEvent2SeedData.length > 0) {
+      return deduplicateLegacyParticipants(
+        legacyEvent2SeedData as RawLegacyParticipantInput[],
+        1,
+      );
+    }
+    if (!existsSync(LEGACY_SEED_JSON_PATH)) return [];
+    const parsed = JSON.parse(readFileSync(LEGACY_SEED_JSON_PATH, 'utf8')) as
+      | RawLegacyParticipantInput[]
+      | { contacts?: RawLegacyParticipantInput[] };
+    const rows = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.contacts)
+        ? parsed.contacts
+        : [];
+    if (rows.length === 0) return [];
+    return deduplicateLegacyParticipants(rows, 1);
+  } catch {
+    return [];
+  }
+}
+
+function loadInitialLegacyFollowUpStore(): void {
+  let loadedFromDisk = false;
+  try {
+    if (existsSync(LEGACY_FOLLOWUP_STORE_FILE)) {
+      const parsed = JSON.parse(
+        readFileSync(LEGACY_FOLLOWUP_STORE_FILE, 'utf8'),
+      ) as Partial<PersistedLegacyFollowUpStore>;
+      if (parsed.config && typeof parsed.config === 'object') {
+        legacyFollowUpConfig = {
+          ...createDefaultLegacyFollowUpConfig(),
+          ...parsed.config,
+        };
+      }
+      if (Array.isArray(parsed.contacts) && parsed.contacts.length > 0) {
+        for (const c of parsed.contacts) {
+          if (c?.phoneDigits) {
+            legacyFollowUpContactsByPhone.set(c.phoneDigits, c);
+          }
+        }
+        loadedFromDisk = true;
+      }
+      if (Array.isArray(parsed.logs)) {
+        legacyFollowUpLogs = parsed.logs.slice(0, 300);
+      }
+    }
+  } catch {
+    // fallback to seed
+  }
+
+  if (!loadedFromDisk || legacyFollowUpContactsByPhone.size === 0) {
+    const seeded = loadLegacySeedContactsFromDisk();
+    for (const c of seeded) {
+      legacyFollowUpContactsByPhone.set(c.phoneDigits, c);
+    }
+    if (seeded.length > 0) {
+      legacyFollowUpConfig.lastRunSummary = `${seeded.length} kontak unik dari database peserta sebelumnya (FU OSN DATA 001 – ${formatLegacyFollowUpContactCode(seeded.length)}) telah dimuat dalam mode Standby Aman.`;
+      persistLegacyFollowUpStore();
+    }
+  }
+
+  try {
+    if (existsSync(LEGACY_FOLLOWUP_IMAGES_FILE)) {
+      const parsedImgs = JSON.parse(readFileSync(LEGACY_FOLLOWUP_IMAGES_FILE, 'utf8'));
+      if (Array.isArray(parsedImgs)) {
+        legacyFollowUpImages = parsedImgs.filter(
+          (i): i is LegacyFollowUpImageAsset => Boolean(i && i.id && i.dataUrl),
+        );
+      }
+    }
+  } catch {
+    legacyFollowUpImages = [];
+  }
+
+  if (legacyFollowUpImages.length === 0) {
+    legacyFollowUpImages = createDefaultLegacyPromoImages();
+    persistLegacyFollowUpImages();
+  }
+}
+
+export function syncLegacyFollowUpWithCbtDb(
+  participants: SyncedParticipantRecord[],
+  waConnected = false,
+): void {
+  if (legacyFollowUpContactsByPhone.size === 0) return;
+  const nowIso = new Date().toISOString();
+  let legacyChanged = false;
+  let contactsChanged = false;
+
+  for (const contact of legacyFollowUpContactsByPhone.values()) {
+    const matched = findSyncedParticipant(participants, {
+      jidOrPhone: contact.phoneDigits,
+    });
+    const isRegistered = Boolean(matched && isValidRegisteredParticipantForConfirmation(matched));
+
+    if (isRegistered && matched) {
+      const registeredName = formatOsnParticipantContactName(matched);
+      if (
+        contact.status !== 'registered' ||
+        contact.contactSavedName !== registeredName ||
+        contact.registeredParticipantId !== matched.idPeserta
+      ) {
+        contact.status = 'registered';
+        contact.registeredParticipantId = matched.idPeserta;
+        contact.contactSavedName = registeredName;
+        contact.updatedAt = nowIso;
+        legacyChanged = true;
+      }
+    } else {
+      // Pastikan tersimpan di registry kontak dengan format FU OSN DATA 001 sebelum follow-up
+      const existingSaved = savedOsnContactsMap.get(contact.phoneDigits);
+      if (!existingSaved || (existingSaved.contactType !== 'registered' && existingSaved.formattedContactName !== contact.contactCode)) {
+        savedOsnContactsMap.set(contact.phoneDigits, {
+          key: contact.phoneDigits,
+          phoneDigits: contact.phoneDigits,
+          displayPhone: contact.displayPhone,
+          jid: contact.jid,
+          contactType: 'legacy',
+          leadFirstInboundAt: contact.eventTimestamp || null,
+          idPeserta: contact.contactCode,
+          namaSiswa: contact.namaAnak,
+          namaWali: contact.namaWali,
+          sekolah: contact.sekolah,
+          kategori: contact.kategori || 'LEAD LAMA',
+          mapel: contact.mapel || 'OSN',
+          formattedContactName: contact.contactCode,
+          syncedToWa: Boolean(existingSaved?.syncedToWa && existingSaved.waSyncedName === contact.contactCode),
+          waSyncedName: existingSaved?.waSyncedName ?? null,
+          waSyncedAt: existingSaved?.waSyncedAt ?? null,
+          updatedAt: nowIso,
+        });
+        contactsChanged = true;
+      }
+      if (contact.contactSavedName !== contact.contactCode) {
+        contact.contactSavedName = contact.contactCode;
+        legacyChanged = true;
+      }
+      if (existingSaved?.syncedToWa && !contact.contactSyncedToWa) {
+        contact.contactSyncedToWa = true;
+        legacyChanged = true;
+      }
+    }
+  }
+
+  if (contactsChanged) {
+    persistParticipantAutomationStore();
+    broadcastRealtimeEvent('saved_contacts_updated', {
+      snapshot: getSavedOsnContactsSnapshot(waConnected),
+    });
+  }
+  if (legacyChanged) {
+    persistLegacyFollowUpStore();
+    broadcastRealtimeEvent('legacy_followup_updated', {
+      snapshot: getLegacyFollowUpSnapshot(waConnected),
+    });
+  }
+}
+
+export function getLegacyFollowUpConfig(): LegacyFollowUpConfig {
+  const todayWib = getWibDateKey(Date.now());
+  if (legacyFollowUpConfig.sentTodayDateWib !== todayWib) {
+    legacyFollowUpConfig.sentTodayDateWib = todayWib;
+    legacyFollowUpConfig.sentTodayCount = 0;
+    legacyFollowUpConfig.batchSentSinceRest = 0;
+    legacyFollowUpConfig.restUntilIso = null;
+    persistLegacyFollowUpStore();
+  }
+  return { ...legacyFollowUpConfig };
+}
+
+export function getLegacyFollowUpImages(): LegacyFollowUpImageAsset[] {
+  return [...legacyFollowUpImages];
+}
+
+export function getLegacyFollowUpContactById(id: string): LegacyFollowUpContact | null {
+  for (const c of legacyFollowUpContactsByPhone.values()) {
+    if (c.id === id) return c;
+  }
+  return null;
+}
+
+export function getLegacyFollowUpContactByPhone(phoneOrJid: string): LegacyFollowUpContact | null {
+  const digits = normalizeWaPhoneDigits(phoneOrJid);
+  if (!digits) return null;
+  return legacyFollowUpContactsByPhone.get(digits) ?? null;
+}
+
+export function getNextPendingLegacyFollowUpContact(): LegacyFollowUpContact | null {
+  const ordered = Array.from(legacyFollowUpContactsByPhone.values()).sort(
+    (a, b) => a.sequenceNumber - b.sequenceNumber,
+  );
+  return ordered.find((c) => c.status === 'pending') ?? null;
+}
+
+export function getLegacyFollowUpRecentCaptions(limit = 8): string[] {
+  return Array.from(legacyFollowUpContactsByPhone.values())
+    .filter((c) => Boolean(c.lastCaptionSent))
+    .sort((a, b) => (b.lastFollowUpAt || '').localeCompare(a.lastFollowUpAt || ''))
+    .slice(0, limit)
+    .map((c) => c.lastCaptionSent || '')
+    .filter(Boolean);
+}
+
+export function getLegacyFollowUpSnapshot(waConnected = false): LegacyFollowUpSnapshot {
+  const cfg = getLegacyFollowUpConfig();
+  const contacts = Array.from(legacyFollowUpContactsByPhone.values()).sort(
+    (a, b) => a.sequenceNumber - b.sequenceNumber,
+  );
+  const pendingCount = contacts.filter((c) => c.status === 'pending').length;
+  const sentCount = contacts.filter((c) => c.status === 'sent').length;
+  const registeredCount = contacts.filter((c) => c.status === 'registered').length;
+  const complaintAdminCount = contacts.filter((c) => c.status === 'complaint_admin').length;
+  const pausedCount = contacts.filter((c) => c.status === 'paused' || c.status === 'skipped').length;
+  const failedCount = contacts.filter((c) => c.status === 'failed').length;
+  const syncedToWaCount = contacts.filter((c) => c.contactSyncedToWa).length;
+  const activeImagesCount = legacyFollowUpImages.filter((i) => i.enabled).length;
+  const safeDaily = Math.max(1, cfg.dailyLimit || 35);
+  const estimatedDaysRemaining = pendingCount > 0 ? Math.ceil(pendingCount / safeDaily) : 0;
+
+  return {
+    config: cfg,
+    contacts,
+    images: [...legacyFollowUpImages],
+    logs: legacyFollowUpLogs.slice(0, 80),
+    stats: {
+      totalContacts: contacts.length,
+      pendingCount,
+      sentCount,
+      registeredCount,
+      complaintAdminCount,
+      pausedCount,
+      failedCount,
+      syncedToWaCount,
+      activeImagesCount,
+      estimatedDaysRemaining,
+      waConnected,
+    },
+  };
+}
+
+export function updateLegacyFollowUpConfig(
+  patch: Partial<
+    Pick<
+      LegacyFollowUpConfig,
+      | 'enabled'
+      | 'dailyLimit'
+      | 'minDelaySeconds'
+      | 'maxDelaySeconds'
+      | 'activeHoursStart'
+      | 'activeHoursEnd'
+      | 'respectActiveHours'
+      | 'restAfterCount'
+      | 'restMinutes'
+      | 'useAiUniqueRewrite'
+      | 'requirePromoImage'
+      | 'seasonLabel'
+    >
+  >,
+  waConnected = false,
+): LegacyFollowUpSnapshot {
+  const minDelay = Math.max(
+    60,
+    Math.min(1800, Math.floor(patch.minDelaySeconds ?? legacyFollowUpConfig.minDelaySeconds)),
+  );
+  const maxDelay = Math.max(
+    minDelay + 30,
+    Math.min(3600, Math.floor(patch.maxDelaySeconds ?? legacyFollowUpConfig.maxDelaySeconds)),
+  );
+  const dailyLimit = Math.max(
+    5,
+    Math.min(80, Math.floor(patch.dailyLimit ?? legacyFollowUpConfig.dailyLimit)),
+  );
+  const restAfterCount = Math.max(
+    3,
+    Math.min(30, Math.floor(patch.restAfterCount ?? legacyFollowUpConfig.restAfterCount)),
+  );
+  const restMinutes = Math.max(
+    5,
+    Math.min(90, Math.floor(patch.restMinutes ?? legacyFollowUpConfig.restMinutes)),
+  );
+
+  const nextEnabled =
+    typeof patch.enabled === 'boolean' ? patch.enabled : legacyFollowUpConfig.enabled;
+  legacyFollowUpConfig = {
+    ...legacyFollowUpConfig,
+    ...patch,
+    enabled: nextEnabled,
+    dailyLimit,
+    minDelaySeconds: minDelay,
+    maxDelaySeconds: maxDelay,
+    restAfterCount,
+    restMinutes,
+    seasonLabel: (patch.seasonLabel ?? legacyFollowUpConfig.seasonLabel).trim() || 'Season Bulan Ini',
+    consecutiveErrors: nextEnabled ? 0 : legacyFollowUpConfig.consecutiveErrors,
+    updatedAt: new Date().toISOString(),
+  };
+  persistLegacyFollowUpStore();
+  const snap = getLegacyFollowUpSnapshot(waConnected);
+  broadcastRealtimeEvent('legacy_followup_updated', { snapshot: snap });
+  return snap;
+}
+
+export function addLegacyFollowUpImages(
+  items: { name: string; mimeType: string; dataUrl: string }[],
+  waConnected = false,
+): LegacyFollowUpSnapshot {
+  const nowIso = new Date().toISOString();
+  for (const item of items) {
+    if (!item?.dataUrl?.startsWith('data:image/')) continue;
+    legacyFollowUpImages.push({
+      id: `lfuimg_${Date.now()}_${randomBytes(3).toString('hex')}`,
+      name: (item.name || 'Promo OSN').trim().slice(0, 80),
+      mimeType: item.mimeType || 'image/jpeg',
+      dataUrl: item.dataUrl,
+      enabled: true,
+      usedCount: 0,
+      uploadedAt: nowIso,
+    });
+  }
+  if (legacyFollowUpImages.length > 20) {
+    legacyFollowUpImages = legacyFollowUpImages.slice(-20);
+  }
+  persistLegacyFollowUpImages();
+  const snap = getLegacyFollowUpSnapshot(waConnected);
+  broadcastRealtimeEvent('legacy_followup_updated', { snapshot: snap });
+  return snap;
+}
+
+export function toggleLegacyFollowUpImage(
+  id: string,
+  waConnected = false,
+): LegacyFollowUpSnapshot {
+  const img = legacyFollowUpImages.find((i) => i.id === id);
+  if (!img) throw new Error('Gambar promosi tidak ditemukan.');
+  img.enabled = !img.enabled;
+  persistLegacyFollowUpImages();
+  const snap = getLegacyFollowUpSnapshot(waConnected);
+  broadcastRealtimeEvent('legacy_followup_updated', { snapshot: snap });
+  return snap;
+}
+
+export function deleteLegacyFollowUpImage(
+  id: string,
+  waConnected = false,
+): LegacyFollowUpSnapshot {
+  legacyFollowUpImages = legacyFollowUpImages.filter((i) => i.id !== id);
+  persistLegacyFollowUpImages();
+  const snap = getLegacyFollowUpSnapshot(waConnected);
+  broadcastRealtimeEvent('legacy_followup_updated', { snapshot: snap });
+  return snap;
+}
+
+export function importLegacyFollowUpRows(
+  rawRows: RawLegacyParticipantInput[],
+  waConnected = false,
+): { addedCount: number; skippedDuplicates: number; snapshot: LegacyFollowUpSnapshot } {
+  let maxSeq = 0;
+  for (const c of legacyFollowUpContactsByPhone.values()) {
+    if (c.sequenceNumber > maxSeq) maxSeq = c.sequenceNumber;
+  }
+  const deduped = deduplicateLegacyParticipants(rawRows, maxSeq + 1);
+  let addedCount = 0;
+  let skippedDuplicates = 0;
+  let nextSeq = maxSeq + 1;
+
+  for (const item of deduped) {
+    if (legacyFollowUpContactsByPhone.has(item.phoneDigits)) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    const code = formatLegacyFollowUpContactCode(nextSeq);
+    legacyFollowUpContactsByPhone.set(item.phoneDigits, {
+      ...item,
+      sequenceNumber: nextSeq,
+      contactCode: code,
+      contactSavedName: code,
+    });
+    nextSeq += 1;
+    addedCount += 1;
+  }
+
+  if (addedCount > 0) {
+    persistLegacyFollowUpStore();
+    syncLegacyFollowUpWithCbtDb(externalBridgeState.participants, waConnected);
+    recomputeAllAutoLabels();
+  }
+
+  const snap = getLegacyFollowUpSnapshot(waConnected);
+  broadcastRealtimeEvent('legacy_followup_updated', { snapshot: snap });
+  return { addedCount, skippedDuplicates, snapshot: snap };
+}
+
+export function updateLegacyFollowUpContactStatus(
+  id: string,
+  status: LegacyFollowUpStatus,
+  waConnected = false,
+): LegacyFollowUpSnapshot {
+  const contact = getLegacyFollowUpContactById(id);
+  if (!contact) throw new Error('Kontak database lama tidak ditemukan.');
+  contact.status = status;
+  contact.updatedAt = new Date().toISOString();
+  persistLegacyFollowUpStore();
+  const snap = getLegacyFollowUpSnapshot(waConnected);
+  broadcastRealtimeEvent('legacy_followup_updated', { snapshot: snap });
+  return snap;
+}
+
+export function markLegacyContactSyncedToWa(phoneDigits: string, savedName: string): void {
+  const digits = normalizeWaPhoneDigits(phoneDigits);
+  const contact = legacyFollowUpContactsByPhone.get(digits);
+  if (!contact) return;
+  contact.contactSyncedToWa = true;
+  contact.contactSavedName = savedName;
+  contact.updatedAt = new Date().toISOString();
+  persistLegacyFollowUpStore();
+}
+
+export function recordLegacyFollowUpDispatchResult(params: {
+  contactId: string;
+  success: boolean;
+  caption?: string;
+  imageId?: string | null;
+  imageName?: string | null;
+  nextRotationCursor?: number;
+  error?: string | null;
+  waConnected?: boolean;
+}): LegacyFollowUpSnapshot {
+  const contact = getLegacyFollowUpContactById(params.contactId);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const todayWib = getWibDateKey(nowMs);
+
+  if (legacyFollowUpConfig.sentTodayDateWib !== todayWib) {
+    legacyFollowUpConfig.sentTodayDateWib = todayWib;
+    legacyFollowUpConfig.sentTodayCount = 0;
+    legacyFollowUpConfig.batchSentSinceRest = 0;
+  }
+
+  if (contact) {
+    if (params.success) {
+      contact.status = 'sent';
+      contact.followUpCount += 1;
+      contact.lastFollowUpAt = nowIso;
+      contact.lastCaptionSent = params.caption || contact.lastCaptionSent;
+      contact.lastImageId = params.imageId ?? null;
+      contact.lastImageName = params.imageName ?? null;
+      contact.lastError = null;
+      contact.updatedAt = nowIso;
+
+      legacyFollowUpConfig.sentTodayCount += 1;
+      legacyFollowUpConfig.batchSentSinceRest += 1;
+      legacyFollowUpConfig.consecutiveErrors = 0;
+      if (typeof params.nextRotationCursor === 'number') {
+        legacyFollowUpConfig.rotationCursor = params.nextRotationCursor;
+      }
+      if (params.imageId) {
+        const usedImg = legacyFollowUpImages.find((i) => i.id === params.imageId);
+        if (usedImg) {
+          usedImg.usedCount += 1;
+          persistLegacyFollowUpImages();
+        }
+      }
+
+      const minSec = Math.max(60, legacyFollowUpConfig.minDelaySeconds || 180);
+      const maxSec = Math.max(minSec + 30, legacyFollowUpConfig.maxDelaySeconds || 420);
+      const jitterSec = minSec + Math.floor(Math.random() * (maxSec - minSec + 1));
+      legacyFollowUpConfig.nextRunAt = new Date(nowMs + jitterSec * 1000).toISOString();
+
+      if (legacyFollowUpConfig.batchSentSinceRest >= (legacyFollowUpConfig.restAfterCount || 10)) {
+        const restMins = Math.max(5, legacyFollowUpConfig.restMinutes || 20);
+        legacyFollowUpConfig.batchSentSinceRest = 0;
+        legacyFollowUpConfig.restUntilIso = new Date(nowMs + restMins * 60_000).toISOString();
+        legacyFollowUpConfig.lastRunSummary = `Terkirim ke ${contact.contactCode} (${contact.displayPhone}). Istirahat batch ${restMins} menit demi keamanan akun WA.`;
+      } else {
+        legacyFollowUpConfig.lastRunSummary = `Terkirim ke ${contact.contactCode} (${contact.displayPhone}) · jeda acak berikutnya ${jitterSec} detik.`;
+      }
+      legacyFollowUpConfig.lastRunAt = nowIso;
+
+      appendLegacyFollowUpLogInternal({
+        contactId: contact.id,
+        contactCode: contact.contactCode,
+        phoneNumber: contact.displayPhone,
+        namaAnak: contact.namaAnak,
+        captionPreview: (params.caption || '').slice(0, 140),
+        imageName: params.imageName ?? null,
+        status: 'terkirim',
+        detail: params.imageName
+          ? `Terkirim dengan gambar "${params.imageName}" + caption unik`
+          : 'Terkirim dengan pesan teks unik',
+      });
+    } else {
+      contact.status = 'failed';
+      contact.lastError = params.error || 'Gagal mengirim pesan WhatsApp';
+      contact.updatedAt = nowIso;
+      legacyFollowUpConfig.consecutiveErrors += 1;
+      legacyFollowUpConfig.lastRunAt = nowIso;
+      if (legacyFollowUpConfig.consecutiveErrors >= 3) {
+        legacyFollowUpConfig.enabled = false;
+        legacyFollowUpConfig.lastRunSummary =
+          'Dijeda otomatis setelah 3 kegagalan berturut-turut demi mencegah penangguhan akun WA.';
+      } else {
+        legacyFollowUpConfig.nextRunAt = new Date(nowMs + 180_000).toISOString();
+        legacyFollowUpConfig.lastRunSummary = `Gagal kirim ke ${contact.contactCode}: ${contact.lastError}`;
+      }
+      appendLegacyFollowUpLogInternal({
+        contactId: contact.id,
+        contactCode: contact.contactCode,
+        phoneNumber: contact.displayPhone,
+        namaAnak: contact.namaAnak,
+        captionPreview: (params.caption || '').slice(0, 100),
+        imageName: params.imageName ?? null,
+        status: 'gagal',
+        detail: contact.lastError,
+      });
+    }
+  }
+
+  legacyFollowUpConfig.updatedAt = nowIso;
+  persistLegacyFollowUpStore();
+  const snap = getLegacyFollowUpSnapshot(Boolean(params.waConnected));
+  broadcastRealtimeEvent('legacy_followup_updated', { snapshot: snap });
+  return snap;
+}
+
+// Hydrate legacy database (961 Event 2 contacts) and reconcile with CBT & labels once on startup
+loadInitialLegacyFollowUpStore();
+syncLegacyFollowUpWithCbtDb(externalBridgeState.participants, false);
+recomputeAllAutoLabels();
+
+// ============================================================================
+// WA CS AI CHAT HISTORY LEARNING PERSISTENCE & CBT OSN MASTER EXPORT BUNDLE
+// ============================================================================
+
+const CHAT_LEARNING_FILE = join(tmpdir(), 'osn-chat-learning.json');
+const CBT_HANDOVER_FILE = join(tmpdir(), 'osn-cbt-handover.json');
+
+let chatHistoryLearningCache: ChatHistoryLearningSnapshot | null = null;
+let lastCbtHandoverResultCache: CbtHandoverPushResult | null = null;
+
+function loadInitialChatLearningCache(): void {
+  try {
+    if (existsSync(CHAT_LEARNING_FILE)) {
+      chatHistoryLearningCache = JSON.parse(
+        readFileSync(CHAT_LEARNING_FILE, 'utf8'),
+      ) as ChatHistoryLearningSnapshot;
+    }
+  } catch {
+    chatHistoryLearningCache = null;
+  }
+  try {
+    if (existsSync(CBT_HANDOVER_FILE)) {
+      lastCbtHandoverResultCache = JSON.parse(
+        readFileSync(CBT_HANDOVER_FILE, 'utf8'),
+      ) as CbtHandoverPushResult;
+    }
+  } catch {
+    lastCbtHandoverResultCache = null;
+  }
+}
+
+function persistChatLearningCache(): void {
+  if (!chatHistoryLearningCache) return;
+  try {
+    writeFileSync(CHAT_LEARNING_FILE, JSON.stringify(chatHistoryLearningCache, null, 2), 'utf8');
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function getLastCbtHandoverPushResult(): CbtHandoverPushResult | null {
+  return lastCbtHandoverResultCache;
+}
+
+export function recordCbtHandoverPushResult(result: CbtHandoverPushResult): CbtHandoverPushResult {
+  lastCbtHandoverResultCache = result;
+  try {
+    writeFileSync(CBT_HANDOVER_FILE, JSON.stringify(result, null, 2), 'utf8');
+  } catch {
+    // Non-fatal
+  }
+  broadcastRealtimeEvent('cbt_handover_updated', { result });
+  return result;
+}
+
+export function getChatHistoryLearningSnapshotCached(): ChatHistoryLearningSnapshot {
+  if (!chatHistoryLearningCache) {
+    chatHistoryLearningCache = buildChatHistoryLearningSnapshot({
+      analyticsRecords,
+      botMessages: [],
+      participantStates: getParticipantStates(),
+      workflowLogs: getWorkflowExecutionLogs(),
+      contactLabels: getLabelsSnapshot().contacts,
+      manualRegistrations: getManualWaRegistrationsSnapshot().records,
+    });
+    persistChatLearningCache();
+  }
+  return chatHistoryLearningCache;
+}
+
+export async function refreshChatHistoryLearningSnapshot(
+  waMessagesByJid?: Record<string, RealWaMessageItem[]>,
+): Promise<ChatHistoryLearningSnapshot> {
+  const summary = await getDashboardSummary();
+  chatHistoryLearningCache = buildChatHistoryLearningSnapshot({
+    analyticsRecords,
+    botMessages: summary.botMessages,
+    participantStates: getParticipantStates(),
+    workflowLogs: getWorkflowExecutionLogs(),
+    contactLabels: getLabelsSnapshot().contacts,
+    manualRegistrations: getManualWaRegistrationsSnapshot().records,
+    waMessagesByJid,
+  });
+  persistChatLearningCache();
+  broadcastRealtimeEvent('chat_learning_updated', {
+    totalMessagesAnalyzed: chatHistoryLearningCache.totalMessagesAnalyzed,
+    totalContactsAnalyzed: chatHistoryLearningCache.totalContactsAnalyzed,
+    learnedAt: chatHistoryLearningCache.learnedAt,
+  });
+  return chatHistoryLearningCache;
+}
+
+export function getChatHistoryPromptContextForPhone(phoneOrJid: string): {
+  learnedKnowledgeBlock: string;
+  contactMemoryBlock: string;
+} {
+  const snap = getChatHistoryLearningSnapshotCached();
+  return {
+    learnedKnowledgeBlock: snap.learnedKnowledgePromptBlock || '',
+    contactMemoryBlock: buildContactConversationMemoryBlock(phoneOrJid, snap),
+  };
+}
+
+export async function buildMasterCbtExportBundle(
+  waMessagesByJid?: Record<string, RealWaMessageItem[]>,
+): Promise<CbtMasterHandoverBundle> {
+  const [summary, learning] = await Promise.all([
+    getDashboardSummary(),
+    refreshChatHistoryLearningSnapshot(waMessagesByJid),
+  ]);
+  const bridge = getExternalBridgeSnapshot();
+  const manual = getManualWaRegistrationsSnapshot();
+  const savedContacts = getSavedOsnContactsSnapshot(false);
+  const labels = getLabelsSnapshot();
+
+  return buildCbtMasterHandoverBundle({
+    targetBaseUrl: bridge.config.apiBaseUrl || process.env['OSN_EXTERNAL_APP_URL'] || 'https://ujiancbt.ai.studio',
+    targetAppId: bridge.config.targetAppId || '8a591da2-9b17-45c6-8274-ea1d5f924f88',
+    syncedParticipants: bridge.participants,
+    manualWaRegistrations: manual.records,
+    savedOsnContacts: savedContacts.contacts,
+    dbScores: summary.scores,
+    contactLabels: labels.contacts,
+    chatLearning: learning,
+    lastHandoverResult: lastCbtHandoverResultCache,
+  });
+}
+
+loadInitialChatLearningCache();
+getChatHistoryLearningSnapshotCached();
 
 
 

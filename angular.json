@@ -3,6 +3,9 @@
   "version": 1,
   "cli": {
     "packageManager": "npm",
+    "cache": {
+      "enabled": false
+    },
     "schematicCollections": [
       "angular-eslint"
     ]
@@ -44,8 +47,8 @@
               "budgets": [
                 {
                   "type": "initial",
-                  "maximumWarning": "1.5MB",
-                  "maximumError": "2MB"
+                  "maximumWarning": "2MB",
+                  "maximumError": "3MB"
                 },
                 {
                   "type": "anyComponentStyle",
@@ -53,20 +56,47 @@
                   "maximumError": "8kB"
                 }
               ],
-              "outputHashing": "all"
-            },
-            "development": {
-              "optimization": false,
-              "extractLicenses": false,
-              "sourceMap": true,
+              "optimization": {
+                "scripts": true,
+                "styles": {
+                  "minify": true,
+                  "inlineCritical": false
+                },
+                "fonts": false
+              },
+              "outputHashing": "all",
               "externalDependencies": [
                 "@google/genai",
                 "pg",
                 "firebase-admin",
                 "drizzle-orm",
+                "drizzle-kit",
+                "dotenv",
                 "@whiskeysockets/baileys",
                 "pino",
-                "qrcode"
+                "qrcode",
+                "pdf-parse",
+                "xlsx",
+                "pdfkit"
+              ]
+            },
+            "development": {
+              "optimization": false,
+              "extractLicenses": false,
+              "sourceMap": false,
+              "externalDependencies": [
+                "@google/genai",
+                "pg",
+                "firebase-admin",
+                "drizzle-orm",
+                "drizzle-kit",
+                "dotenv",
+                "@whiskeysockets/baileys",
+                "pino",
+                "qrcode",
+                "pdf-parse",
+                "xlsx",
+                "pdfkit"
               ]
             }
           },

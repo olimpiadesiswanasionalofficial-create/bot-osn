@@ -124,6 +124,7 @@ export interface BotConfigState {
 }
 
 export interface WaQrState {
+  sessionId?: string;
   status: 'connecting' | 'qr_ready' | 'connected' | 'error';
   qrDataUrl: string | null;
   qrRaw: string | null;
@@ -134,6 +135,26 @@ export interface WaQrState {
   pairedName?: string | null;
   errorMessage?: string | null;
   updatedAt: string;
+}
+
+export type ChatFlagColor = 'none' | 'yellow' | 'red';
+
+export interface ChatAttentionFlag {
+  color: ChatFlagColor;
+  reason: string;
+  triggerText?: string;
+  detectedAt: string;
+  source?: 'ai' | 'rule' | 'complaint' | 'admin' | 'manual';
+}
+
+export type AiThinkingMode = 'fast' | 'deep';
+
+export interface ThinkingRouteDecision {
+  mode: AiThinkingMode;
+  thinkingLevel: 'LOW' | 'HIGH';
+  timeoutMs: number;
+  reason: string;
+  signals: string[];
 }
 
 export interface RealWaChatItem {
@@ -151,6 +172,7 @@ export interface RealWaChatItem {
   pinnedAt?: number | null;
   pinnedMessagesCount?: number;
   labels?: string[];
+  attentionFlag?: ChatAttentionFlag | null;
 }
 
 export interface RealWaMessageItem {
@@ -211,6 +233,7 @@ export interface WaChannelItem {
 }
 
 export interface RealWaSyncState {
+  sessionId?: string;
   connected: boolean;
   selfJid: string | null;
   selfName: string | null;
@@ -268,11 +291,84 @@ export interface ParticipantConversationState {
   idPeserta: string;
   phase: FunnelPhase;
   failedAttempts: number;
+  isManualWaRegistered?: boolean;
+  needsAdminHandling?: boolean;
+  adminComplaintReason?: string;
+  isLegacyLead?: boolean;
+  legacyContactCode?: string;
+  manualRegistrationData?: {
+    namaSiswa?: string;
+    sekolah?: string;
+    jenjangKelas?: string;
+    mapel?: string;
+    namaWali?: string;
+    domisili?: string;
+    nomorWa?: string;
+    submittedAt: string;
+  } | null;
+  updatedAt: string;
+}
+
+export interface OsnOlympiadScheduleConfig {
+  penyisihanStart: string; // YYYY-MM-DDTHH:mm
+  penyisihanEnd: string;   // YYYY-MM-DDTHH:mm
+  finalStart: string;      // YYYY-MM-DDTHH:mm
+  finalEnd: string;        // YYYY-MM-DDTHH:mm
+  simulasiNote?: string;
+  updatedAt?: string;
+}
+
+export type FinalistClosingFollowUpStatus =
+  | 'pending'
+  | 'active'
+  | 'closed_final'
+  | 'completed_final'
+  | 'completed_sequence'
+  | 'paused';
+
+export interface FinalistClosingFollowUpRecord {
+  key: string;
+  idPeserta: string;
+  phoneDigits: string;
+  displayPhone: string;
+  jid: string;
+  namaSiswa: string;
+  namaWali: string;
+  sekolah: string;
+  kategori: string;
+  mapel: string;
+  skorPenyisihan: number | null;
+  hasClosedFinal: boolean;
+  hasCompletedFinal: boolean;
+  targetLabel: string;
+  followUpStep: number;
+  lastFollowUpAt: string | null;
+  nextFollowUpDueAt: string | null;
+  followUpStatus: FinalistClosingFollowUpStatus;
+  lastMessagePreview?: string | null;
+  lastError?: string | null;
+  detectedPassedAt: string;
+  updatedAt: string;
+}
+
+export interface FinalistClosingFollowUpSnapshot {
+  enabled: boolean;
+  formUrl: string;
+  delaysMinutes?: number[];
+  totalPassedPenyisihan: number;
+  pendingClosingCount: number;
+  closedFinalCount: number;
+  completedFinalCount: number;
+  totalFollowUpsSent: number;
+  records: FinalistClosingFollowUpRecord[];
   updatedAt: string;
 }
 
 export interface BotAiWorkflowConfig {
   sopVersion?: string;
+
+  // Jadwal Resmi Olimpiade (diatur admin -> langsung dipakai AI untuk menjawab jadwal)
+  olympiadSchedule?: OsnOlympiadScheduleConfig;
 
   // Identitas & Persona AI
   botPersonaName: string;
@@ -297,8 +393,16 @@ export interface BotAiWorkflowConfig {
   frustrationThreshold: number;
   enableStateTracking: boolean;
 
-  // Template Follow-Up Fase 4 & Closing Tiket Final Fase 5
+  // Template Follow-Up Fase 4, Follow-Up Lead Otomatis & Closing Tiket Final Fase 5
   autoFollowupScheduleEnabled: boolean;
+  autoLeadFollowUpEnabled?: boolean;
+  leadFollowUpDelaysMinutes?: number[];
+  autoSaveFormattedContactsEnabled?: boolean;
+  autoRegistrationConfirmEnabled?: boolean;
+  autoSimulasiFollowUpEnabled?: boolean;
+  simulasiFollowUpDelaysMinutes?: number[];
+  autoFinalistClosingFollowUpEnabled?: boolean;
+  finalistFollowUpDelaysMinutes?: number[];
   followupH2Template: string;
   followupDayHTemplate: string;
   closingFinalTemplate: string;
@@ -345,6 +449,9 @@ export interface BackgroundDaemonStatus {
   reconnectCount: number;
   messagesProcessedInBackground: number;
   lastActivityAt: string | null;
+  activeSessionId?: string;
+  connectedSessionsCount?: number;
+  totalSessionsCount?: number;
 }
 
 export interface WorkflowExecutionLog {
@@ -362,6 +469,7 @@ export interface SimChatMetaSnapshot {
   archivedPhones: string[];
   pinnedPhones: Record<string, number>;
   pinnedMessageIdsByPhone: Record<string, Record<string, number>>;
+  chatFlagsByPhone?: Record<string, ChatAttentionFlag>;
   updatedAt: string;
 }
 
@@ -381,6 +489,7 @@ export interface WaConversationSummary {
   pinnedAt?: number | null;
   pinnedMessagesCount?: number;
   labels?: string[];
+  attentionFlag?: ChatAttentionFlag | null;
 }
 
 export interface DashboardSummary {
@@ -413,6 +522,9 @@ export interface SyncedParticipantRecord {
   statusPendaftaran: string;
   statusSimulasi: string;
   statusPembayaran?: string;
+  simulasiDone?: boolean;
+  penyisihanDone?: boolean;
+  finalDone?: boolean;
   skorTerakhir?: number | null;
   peringkat?: number | null;
   ruangUjian?: string;
@@ -595,6 +707,9 @@ export interface WaWarmSnapshot {
 
 export const OSN_AUTO_LABELS = [
   'Lead Baru Masuk',
+  'LEAD LAMA BUTUH FU',
+  'BUTUH PENANGANAN ADMIN',
+  'DAFTAR MANUAL WA',
   'Sudah Daftar',
   'Sudah Mengerjakan Babak Simulasi',
   'Belum Mengerjakan Babak Simulasi',
@@ -723,6 +838,8 @@ export interface BroadcastRecipientResult {
   renderedMessage: string;
   detail: string;
   sentAt: string | null;
+  senderSessionId?: string | null;
+  senderLabel?: string | null;
 }
 
 export interface BroadcastJobRecord {
@@ -738,6 +855,8 @@ export interface BroadcastJobRecord {
   voiceAudioMime: string | null;
   minIntervalSeconds: number;
   maxIntervalSeconds: number;
+  senderSessionIds?: string[];
+  senderSummary?: string | null;
   status: 'berjalan' | 'selesai' | 'dihentikan';
   totalTargets: number;
   sentCount: number;
@@ -767,4 +886,422 @@ export interface BroadcastSnapshot {
   groups: WaGroupWithMembers[];
   updatedAt: string;
 }
+
+export type LeadFollowUpStatus = 'active' | 'registered' | 'completed' | 'opted_out' | 'paused';
+
+export interface LeadFollowUpRecord {
+  jid: string;
+  phoneDigits: string;
+  displayPhone: string;
+  firstInboundAt: string;
+  lastInboundAt: string;
+  lastFollowUpAt: string | null;
+  lastOutboundAt: string | null;
+  followUpStep: number;
+  nextDueAt: string | null;
+  status: LeadFollowUpStatus;
+  stoppedReason?: string | null;
+  lastQuerySnippet?: string;
+  updatedAt: string;
+}
+
+export interface LeadFollowUpSnapshot {
+  enabled: boolean;
+  records: LeadFollowUpRecord[];
+  activeCount: number;
+  registeredCount: number;
+  completedCount: number;
+  updatedAt: string;
+}
+
+export type StageReminderRound = 'simulasi' | 'penyisihan' | 'final';
+
+export interface StageReminderDispatchResult {
+  stage: StageReminderRound;
+  stageLabel: string;
+  dryRun: boolean;
+  targetCount: number;
+  sentCount: number;
+  failedCount: number;
+  deliveredViaWa: boolean;
+  previewMessage: string;
+  sampleTargets: {
+    idPeserta: string;
+    namaSiswa: string;
+    phoneNumber: string;
+    formattedContactName: string;
+    status: 'antrean' | 'terkirim' | 'gagal' | 'pratinjau';
+    error?: string;
+  }[];
+  checkedAt: string;
+}
+
+export interface SavedOsnContactRecord {
+  key: string;
+  phoneDigits: string;
+  displayPhone: string;
+  jid: string;
+  contactType?: 'lead' | 'legacy' | 'registered';
+  leadFirstInboundAt?: string | null;
+  idPeserta: string;
+  namaSiswa: string;
+  namaWali: string;
+  sekolah: string;
+  kategori: string;
+  mapel: string;
+  formattedContactName: string;
+  syncedToWa: boolean;
+  waSyncedName: string | null;
+  waSyncedAt: string | null;
+  updatedAt: string;
+}
+
+export interface SavedOsnContactsSnapshot {
+  enabled: boolean;
+  waConnected: boolean;
+  totalSaved: number;
+  syncedToWaCount: number;
+  contacts: SavedOsnContactRecord[];
+  updatedAt: string;
+}
+
+export interface RegisteredParticipantAutomationRecord {
+  key: string;
+  idPeserta: string;
+  phoneDigits: string;
+  displayPhone: string;
+  jid: string;
+  namaSiswa: string;
+  namaWali: string;
+  sekolah: string;
+  kategori: string;
+  mapel: string;
+  formattedContactName: string;
+  registrationValid: boolean;
+  registrationConfirmedAt: string | null;
+  registrationConfirmStatus: 'pending' | 'sent' | 'failed' | 'skipped';
+  hasCompletedSimulasi: boolean;
+  simulasiFollowUpStep: number;
+  lastSimulasiFollowUpAt: string | null;
+  nextSimulasiFollowUpDueAt: string | null;
+  simulasiFollowUpStatus: 'pending' | 'active' | 'completed' | 'paused' | 'skipped';
+  lastError?: string | null;
+  registeredAt: string;
+  updatedAt: string;
+}
+
+export interface RegisteredParticipantAutomationSnapshot {
+  autoSaveContactsEnabled: boolean;
+  autoConfirmEnabled: boolean;
+  autoSimulasiFollowUpEnabled: boolean;
+  totalValidRegistered: number;
+  confirmedCount: number;
+  pendingConfirmationCount: number;
+  pendingSimulasiCount: number;
+  completedSimulasiCount: number;
+  records: RegisteredParticipantAutomationRecord[];
+  updatedAt: string;
+}
+
+export interface WaAccountSessionSummary {
+  id: string;
+  label: string;
+  isDefault: boolean;
+  status: WaQrState['status'];
+  pairedPhone: string | null;
+  pairedName: string | null;
+  selfAvatarUrl: string | null;
+  chatCount: number;
+  unreadTotal: number;
+  hasSavedCredentials: boolean;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WaMultiSessionSnapshot {
+  activeSessionId: string;
+  connectedCount: number;
+  sessions: WaAccountSessionSummary[];
+  updatedAt: string;
+}
+
+// --- Follow-Up Lead Lama (Database Peserta Sebelumnya) ---
+
+export type LegacyFollowUpStatus =
+  | 'pending'
+  | 'sent'
+  | 'registered'
+  | 'complaint_admin'
+  | 'paused'
+  | 'skipped'
+  | 'failed';
+
+export interface LegacyFollowUpContact {
+  id: string;
+  sequenceNumber: number;
+  contactCode: string; // e.g. "FU OSN DATA 001"
+  phoneDigits: string;
+  displayPhone: string;
+  jid: string;
+  namaWali: string;
+  namaAnak: string;
+  childrenNames: string[];
+  sekolah: string;
+  alamat: string;
+  kota: string;
+  mapel: string;
+  kategori: string;
+  email: string;
+  eventTimestamp: string;
+  status: LegacyFollowUpStatus;
+  contactSavedName: string;
+  contactSyncedToWa: boolean;
+  labels: string[];
+  followUpCount: number;
+  lastFollowUpAt: string | null;
+  lastCaptionSent: string | null;
+  lastImageId: string | null;
+  lastImageName?: string | null;
+  lastError: string | null;
+  registeredParticipantId: string | null;
+  complaintReason: string | null;
+  updatedAt: string;
+}
+
+export interface LegacyFollowUpImageAsset {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  enabled: boolean;
+  usedCount: number;
+  uploadedAt: string;
+}
+
+export interface LegacyFollowUpConfig {
+  enabled: boolean;
+  dailyLimit: number;
+  minDelaySeconds: number;
+  maxDelaySeconds: number;
+  activeHoursStart: string;
+  activeHoursEnd: string;
+  respectActiveHours: boolean;
+  restAfterCount: number;
+  restMinutes: number;
+  useAiUniqueRewrite: boolean;
+  requirePromoImage: boolean;
+  seasonLabel: string;
+  sentTodayCount: number;
+  sentTodayDateWib: string;
+  batchSentSinceRest: number;
+  restUntilIso: string | null;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastRunSummary: string | null;
+  consecutiveErrors: number;
+  rotationCursor: number;
+  updatedAt: string;
+}
+
+export interface LegacyFollowUpLog {
+  id: string;
+  contactId: string;
+  contactCode: string;
+  phoneNumber: string;
+  namaAnak: string;
+  captionPreview: string;
+  imageName: string | null;
+  status: 'terkirim' | 'dilewati' | 'gagal' | 'komplain_admin' | 'sudah_daftar';
+  detail: string;
+  timestamp: string;
+}
+
+export interface LegacyFollowUpSnapshot {
+  config: LegacyFollowUpConfig;
+  contacts: LegacyFollowUpContact[];
+  images: LegacyFollowUpImageAsset[];
+  logs: LegacyFollowUpLog[];
+  stats: {
+    totalContacts: number;
+    pendingCount: number;
+    sentCount: number;
+    registeredCount: number;
+    complaintAdminCount: number;
+    pausedCount: number;
+    failedCount: number;
+    syncedToWaCount: number;
+    activeImagesCount: number;
+    estimatedDaysRemaining: number;
+    waConnected: boolean;
+  };
+}
+
+// --- List Data Pendaftaran Manual WA ---
+
+export type ManualWaRegistrationStatus = 'baru' | 'diproses' | 'terdaftar_cbt';
+
+export interface ManualWaRegistrationRecord {
+  id: string;
+  key: string;
+  phoneDigits: string;
+  displayPhone: string;
+  jid: string;
+  namaAnak: string;
+  namaWali: string;
+  sekolah: string;
+  jenjangKelas: string;
+  mapel: string;
+  alamat: string;
+  status: ManualWaRegistrationStatus;
+  catatan: string;
+  source: 'wa_auto' | 'manual_input';
+  registeredAt: string;
+  updatedAt: string;
+}
+
+export interface ManualWaRegistrationsSnapshot {
+  totalCount: number;
+  baruCount: number;
+  diprosesCount: number;
+  terdaftarCount: number;
+  records: ManualWaRegistrationRecord[];
+  updatedAt: string;
+}
+
+// --- WA CS AI Chat History Learning Engine ---
+
+export interface ChatHistoryTopicInsight {
+  topic: string;
+  count: number;
+  complaintCount: number;
+  sampleQuestions: string[];
+  guidanceNote: string;
+}
+
+export interface ChatHistoryContactNote {
+  phoneDigits: string;
+  displayPhone: string;
+  senderName: string;
+  namaSiswa: string;
+  namaWali: string;
+  idPeserta: string | null;
+  phase: string;
+  labels: string[];
+  messageCount: number;
+  lastMessageAt: string;
+  lastUserMessage: string;
+  sentimentSummary: 'positif' | 'netral' | 'frustrasi';
+  keyNotes: string[];
+}
+
+export interface ChatHistoryLearningSnapshot {
+  totalMessagesAnalyzed: number;
+  totalContactsAnalyzed: number;
+  totalBotRepliesAnalyzed: number;
+  totalComplaintOrFrictionCount: number;
+  topTopics: ChatHistoryTopicInsight[];
+  recurringParentQuestions: string[];
+  frictionAndComplaintPatterns: string[];
+  contactNotes: ChatHistoryContactNote[];
+  learnedKnowledgePromptBlock: string;
+  learnedAt: string;
+}
+
+// --- Super-Detailed Export & Handover untuk DASHBOARD LOGIN CBT OSN ---
+
+export interface CbtExportRegisteredParticipant {
+  idPeserta: string;
+  namaSiswa: string;
+  namaWali: string;
+  nomorWa: string;
+  email: string;
+  sekolah: string;
+  kotaAlamat: string;
+  jenjangKelas: string;
+  mapel: string;
+  registrationSource: 'sistem_cbt' | 'manual_wa' | 'kontak_tersimpan';
+  statusPendaftaran: string;
+  statusTiketFinal: string;
+  simulasiDone: boolean;
+  penyisihanDone: boolean;
+  finalDone: boolean;
+  skorTerakhir: number | null;
+  statusKelulusan: 'LOLOS (MEMENUHI SYARAT)' | 'GAGAL LOLOS (NILAI < 70)' | 'BELUM UJIAN';
+  formattedContactName: string;
+  waLabels: string[];
+  catatan: string;
+  updatedAt: string;
+}
+
+export interface CbtExportExamResultRecord {
+  idPeserta: string;
+  namaSiswa: string;
+  namaWali: string;
+  nomorWa: string;
+  sekolah: string;
+  kategori: string;
+  mapel: string;
+  babak: 'Simulasi' | 'Penyisihan' | 'Final';
+  nilaiAkhir: number;
+  benar: number | null;
+  salah: number | null;
+  kuotaInfo: string;
+  statusKelulusan: 'LOLOS (MEMENUHI SYARAT)' | 'GAGAL LOLOS (NILAI < 70)';
+  gradeAkademik: string;
+  rekomendasiPredikat: string;
+  statusTiketFinal: string;
+  source: 'cbt_sync' | 'db_score';
+  catatanDetail: string;
+  recordedAt: string;
+}
+
+export interface CbtHandoverPushResult {
+  attemptedAt: string;
+  targetAppName: string;
+  targetBaseUrl: string;
+  targetAppId: string;
+  pushedLive: boolean;
+  httpStatus: number;
+  usedEndpoint: string | null;
+  message: string;
+  totalParticipantsSent: number;
+  totalSavedContactsSent: number;
+  totalExamResultsSent: number;
+  totalChatNotesSent: number;
+}
+
+export interface CbtMasterHandoverBundle {
+  documentCode: string;
+  targetAppName: string;
+  targetBaseUrl: string;
+  targetAppId: string;
+  generatedAt: string;
+  summary: {
+    totalRegisteredAll: number;
+    totalRegisteredSystem: number;
+    totalRegisteredManualWa: number;
+    totalSavedFormattedContacts: number;
+    totalSavedContactsSyncedToWa: number;
+    totalExamResults: number;
+    totalExamParticipantsUnique: number;
+    totalSimulasiDone: number;
+    totalPenyisihanDone: number;
+    totalFinalDone: number;
+    totalLolosPenyisihan: number;
+    totalGagalLolosPenyisihan: number;
+    totalChatHistoryMessages: number;
+    totalChatHistoryContacts: number;
+    totalLearnedTopics: number;
+  };
+  registeredParticipants: CbtExportRegisteredParticipant[];
+  manualWaRegistrations: ManualWaRegistrationRecord[];
+  savedFormattedContacts: SavedOsnContactRecord[];
+  examResults: CbtExportExamResultRecord[];
+  chatHistoryNotes: ChatHistoryContactNote[];
+  chatLearning: Omit<ChatHistoryLearningSnapshot, 'contactNotes'>;
+  lastHandoverResult: CbtHandoverPushResult | null;
+}
+
+
 

@@ -20,7 +20,13 @@ import type {
   BroadcastAttachmentPayload,
   BroadcastAttachmentType,
   BroadcastTargetMode,
+  WaAccountSessionSummary,
 } from '../core/osn-models';
+import {
+  formatBroadcastSenderSummary,
+  isPrimaryWaSession,
+  selectBroadcastEligibleSessions,
+} from '../core/wa-multi-session';
 import {OsnData} from '../services/osn-data';
 
 @Component({
@@ -70,6 +76,219 @@ import {OsnData} from '../services/osn-data';
 
       @if (activeView() === 'compose') {
         <div class="space-y-6 p-6" data-testid="broadcast-compose-panel">
+          <!-- Pengirim Broadcast: Khusus Akun ke-2 & Akun ke-3 (Akun Utama Dilindungi) -->
+          <div
+            class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3"
+            data-testid="broadcast-sender-accounts-card"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <mat-icon class="!text-[18px] !w-[18px] !h-[18px] text-emerald-600">
+                  swap_horiz
+                </mat-icon>
+                <h3 class="text-sm font-bold text-slate-900">
+                  Akun Pengirim Broadcast (Khusus Akun ke-2 &amp; Akun ke-3)
+                </h3>
+              </div>
+              <span
+                class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+                data-testid="primary-account-protected-badge"
+              >
+                <mat-icon class="!text-[14px] !w-[14px] !h-[14px] text-amber-600">shield</mat-icon>
+                <span>Akun Utama Dilindungi · Tidak Dipakai Broadcast</span>
+              </span>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <!-- Slot 1: Akun Utama (Dilindungi / Nonaktif untuk Broadcast) -->
+              <div
+                class="rounded-lg border border-slate-200 bg-slate-100/80 p-3 opacity-85"
+                data-testid="sender-slot-primary"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-bold text-slate-700">
+                    1. {{ primarySession()?.label || 'Akun Utama' }}
+                  </span>
+                  <span class="inline-flex items-center gap-1 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                    <mat-icon class="!text-[12px] !w-[12px] !h-[12px]">lock</mat-icon>
+                    Diblokir
+                  </span>
+                </div>
+                <p class="mt-1 font-mono text-[11px] text-slate-500">
+                  {{ primarySession()?.pairedPhone || 'Nomor CS Utama' }}
+                </p>
+                <p class="mt-1.5 text-[11px] text-slate-500">
+                  Khusus layanan CS AI &amp; balasan chat peserta. Tidak digunakan untuk broadcast.
+                </p>
+              </div>
+
+              <!-- Slot 2: Akun ke-2 -->
+              @let acc2 = secondarySlotTwo();
+              <div
+                class="rounded-lg border p-3 transition-colors"
+                [class]="
+                  acc2 && acc2.status === 'connected' && isSecondarySelected(acc2.id)
+                    ? 'border-emerald-300 bg-emerald-50/70'
+                    : 'border-slate-200 bg-white'
+                "
+                data-testid="sender-slot-2"
+              >
+                @if (acc2) {
+                  <label class="flex cursor-pointer items-start justify-between gap-2">
+                    <div class="flex items-start gap-2">
+                      <input
+                        type="checkbox"
+                        [checked]="acc2.status === 'connected' && isSecondarySelected(acc2.id)"
+                        [disabled]="acc2.status !== 'connected'"
+                        (change)="toggleSecondarySender(acc2.id, $any($event.target).checked)"
+                        class="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#22C55E]"
+                      />
+                      <div>
+                        <span class="block text-xs font-bold text-slate-900">
+                          2. {{ acc2.label }}
+                        </span>
+                        <span class="block font-mono text-[11px] text-slate-500">
+                          {{ acc2.pairedPhone || 'Belum scan QR' }}
+                        </span>
+                      </div>
+                    </div>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap"
+                      [class]="
+                        acc2.status === 'connected'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      "
+                    >
+                      {{ acc2.status === 'connected' ? 'Terhubung' : 'Belum QR' }}
+                    </span>
+                  </label>
+                } @else {
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-slate-700">2. Akun WA 2</span>
+                    <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">
+                      Belum Dibuat
+                    </span>
+                  </div>
+                  <p class="mt-1 text-[11px] text-slate-500">
+                    Buat slot Akun ke-2 lalu scan QR di menu Live Chat WA.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="create-broadcast-account-2-btn"
+                    [disabled]="creatingSlot()"
+                    (click)="onCreateSecondaryAccount(2)"
+                    class="mt-2 inline-flex h-7 items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                  >
+                    <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">add_circle_outline</mat-icon>
+                    <span>Buat Akun ke-2</span>
+                  </button>
+                }
+              </div>
+
+              <!-- Slot 3: Akun ke-3 -->
+              @let acc3 = secondarySlotThree();
+              <div
+                class="rounded-lg border p-3 transition-colors"
+                [class]="
+                  acc3 && acc3.status === 'connected' && isSecondarySelected(acc3.id)
+                    ? 'border-emerald-300 bg-emerald-50/70'
+                    : 'border-slate-200 bg-white'
+                "
+                data-testid="sender-slot-3"
+              >
+                @if (acc3) {
+                  <label class="flex cursor-pointer items-start justify-between gap-2">
+                    <div class="flex items-start gap-2">
+                      <input
+                        type="checkbox"
+                        [checked]="acc3.status === 'connected' && isSecondarySelected(acc3.id)"
+                        [disabled]="acc3.status !== 'connected'"
+                        (change)="toggleSecondarySender(acc3.id, $any($event.target).checked)"
+                        class="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#22C55E]"
+                      />
+                      <div>
+                        <span class="block text-xs font-bold text-slate-900">
+                          3. {{ acc3.label }}
+                        </span>
+                        <span class="block font-mono text-[11px] text-slate-500">
+                          {{ acc3.pairedPhone || 'Belum scan QR' }}
+                        </span>
+                      </div>
+                    </div>
+                    <span
+                      class="rounded px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap"
+                      [class]="
+                        acc3.status === 'connected'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      "
+                    >
+                      {{ acc3.status === 'connected' ? 'Terhubung' : 'Belum QR' }}
+                    </span>
+                  </label>
+                } @else {
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-slate-700">3. Akun WA 3</span>
+                    <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">
+                      Belum Dibuat
+                    </span>
+                  </div>
+                  <p class="mt-1 text-[11px] text-slate-500">
+                    Buat slot Akun ke-3 untuk rotasi otomatis bersama Akun ke-2.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="create-broadcast-account-3-btn"
+                    [disabled]="creatingSlot()"
+                    (click)="onCreateSecondaryAccount(3)"
+                    class="mt-2 inline-flex h-7 items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                  >
+                    <mat-icon class="!text-[14px] !w-[14px] !h-[14px]">add_circle_outline</mat-icon>
+                    <span>Buat Akun ke-3</span>
+                  </button>
+                }
+              </div>
+            </div>
+
+            @if (selectedConnectedSenders().length > 0) {
+              <div
+                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-900"
+                data-testid="broadcast-sender-ready-banner"
+              >
+                <span class="inline-flex items-center gap-1.5 font-medium">
+                  <mat-icon class="!text-[16px] !w-[16px] !h-[16px] text-emerald-600">
+                    check_circle
+                  </mat-icon>
+                  <span>
+                    Pengirim aktif: <strong>{{ selectedSenderSummary() }}</strong>
+                    @if (selectedConnectedSenders().length === 2) {
+                      (pesan dibagi bergantian otomatis untuk menghindari spam)
+                    }
+                  </span>
+                </span>
+              </div>
+            } @else {
+              <div
+                class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+                data-testid="broadcast-sender-warning-banner"
+              >
+                <span class="inline-flex items-center gap-1.5">
+                  <mat-icon class="!text-[16px] !w-[16px] !h-[16px] text-amber-600">
+                    warning_amber
+                  </mat-icon>
+                  <span>
+                    @if (connectedSecondarySenders().length === 0) {
+                      Hubungkan QR <strong>Akun ke-2</strong> dan/atau <strong>Akun ke-3</strong> terlebih dahulu. Broadcast tidak akan pernah menggunakan Akun Utama.
+                    } @else {
+                      Centang minimal 1 akun pengirim (Akun ke-2 atau Akun ke-3) yang sudah terhubung.
+                    }
+                  </span>
+                </span>
+              </div>
+            }
+          </div>
+
           <!-- Kirim ke: Kontak vs Grup & Komunitas -->
           <div class="flex flex-wrap items-center gap-4 border-b border-slate-100 pb-5">
             <span class="text-sm font-medium text-slate-700">Kirim ke</span>
@@ -615,11 +834,11 @@ import {OsnData} from '../services/osn-data';
           </div>
 
           <!-- Pengaturan pengiriman -->
-          <div class="space-y-4 border-t border-slate-100 pt-5">
+          <div class="space-y-4 border-t border-slate-100 pt-5" data-testid="broadcast-interval-config">
             <div class="flex flex-wrap items-center gap-6">
               <span class="w-40 text-sm font-bold text-slate-900">Pengaturan pengiriman</span>
               <span class="text-xs text-slate-500">
-                Pesan akan dikirim secara acak dalam rentang interval ini.
+                Jeda dikirim sangat acak (anti-pola) dalam rentang ini + jeda istirahat alami otomatis tiap 4–8 pesan agar aman dari deteksi spam WhatsApp.
               </span>
             </div>
 
@@ -747,6 +966,12 @@ import {OsnData} from '../services/osn-data';
                     {{ job.minIntervalSeconds }}–{{ job.maxIntervalSeconds }} dtk
                     {{ job.rewriteWithAi ? '· Tulis Ulang AI Aktif' : '' }}
                   </p>
+                  @if (job.senderSummary) {
+                    <p class="mt-1 inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                      <mat-icon class="!text-[13px] !w-[13px] !h-[13px]">swap_horiz</mat-icon>
+                      <span>{{ job.senderSummary }}</span>
+                    </p>
+                  }
                 </div>
 
                 @if (job.status === 'berjalan') {
@@ -799,6 +1024,7 @@ import {OsnData} from '../services/osn-data';
                   <thead>
                     <tr class="border-b border-slate-100 bg-slate-50 text-slate-600">
                       <th class="px-3 py-2 font-semibold">Target</th>
+                      <th class="px-3 py-2 font-semibold">Pengirim</th>
                       <th class="px-3 py-2 font-semibold">Status</th>
                       <th class="px-3 py-2 font-semibold">Pesan &amp; Keterangan</th>
                     </tr>
@@ -808,6 +1034,15 @@ import {OsnData} from '../services/osn-data';
                       <tr>
                         <td class="px-3 py-2 align-top font-mono text-[11px] text-slate-800 whitespace-nowrap">
                           {{ rec.target }}
+                        </td>
+                        <td class="px-3 py-2 align-top whitespace-nowrap">
+                          @if (rec.senderLabel) {
+                            <span class="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                              {{ rec.senderLabel }}
+                            </span>
+                          } @else {
+                            <span class="text-[10px] text-slate-400">—</span>
+                          }
                         </td>
                         <td class="px-3 py-2 align-top whitespace-nowrap">
                           <span
@@ -890,9 +1125,9 @@ export class BroadcastView {
   readonly voiceAudioName = signal('');
   readonly voiceAudioMime = signal('');
 
-  // Interval Settings
-  readonly minIntervalSeconds = signal(6);
-  readonly maxIntervalSeconds = signal(10);
+  // Interval Settings (safer anti-spam default: 15-42 detik + jeda istirahat alami)
+  readonly minIntervalSeconds = signal(15);
+  readonly maxIntervalSeconds = signal(42);
 
   readonly personalizationTokens = [
     {label: 'Nomor WhatsApp', token: '{{nomor}}'},
@@ -947,9 +1182,77 @@ export class BroadcastView {
     return keys.size;
   });
 
+  // Secondary broadcast account selection (strictly Akun ke-2 & Akun ke-3)
+  readonly disabledSecondaryIds = signal<Set<string>>(new Set());
+  readonly creatingSlot = signal(false);
+
+  readonly primarySession = computed<WaAccountSessionSummary | null>(() => {
+    return (
+      this.osnData
+        .waSessionsSnapshot()
+        .sessions.find((s) => isPrimaryWaSession(s)) ?? null
+    );
+  });
+
+  readonly eligibleSecondarySenders = computed<WaAccountSessionSummary[]>(() =>
+    selectBroadcastEligibleSessions(this.osnData.waSessionsSnapshot().sessions),
+  );
+
+  readonly secondarySlotTwo = computed<WaAccountSessionSummary | null>(
+    () => this.eligibleSecondarySenders()[0] ?? null,
+  );
+
+  readonly secondarySlotThree = computed<WaAccountSessionSummary | null>(
+    () => this.eligibleSecondarySenders()[1] ?? null,
+  );
+
+  readonly connectedSecondarySenders = computed<WaAccountSessionSummary[]>(() =>
+    this.eligibleSecondarySenders().filter((s) => s.status === 'connected'),
+  );
+
+  readonly selectedConnectedSenders = computed<WaAccountSessionSummary[]>(() => {
+    const disabled = this.disabledSecondaryIds();
+    return this.connectedSecondarySenders().filter((s) => !disabled.has(s.id));
+  });
+
+  readonly selectedSenderSummary = computed(() =>
+    formatBroadcastSenderSummary(this.selectedConnectedSenders()),
+  );
+
   constructor() {
+    void this.osnData.loadWaSessions();
     void this.osnData.loadBroadcasts();
     void this.osnData.loadLabels();
+  }
+
+  isSecondarySelected(sessionId: string): boolean {
+    return !this.disabledSecondaryIds().has(sessionId);
+  }
+
+  toggleSecondarySender(sessionId: string, checked: boolean): void {
+    this.disabledSecondaryIds.update((prev) => {
+      const next = new Set(prev);
+      if (checked) next.delete(sessionId);
+      else next.add(sessionId);
+      return next;
+    });
+  }
+
+  async onCreateSecondaryAccount(slotNumber: 2 | 3): Promise<void> {
+    if (this.creatingSlot()) return;
+    this.creatingSlot.set(true);
+    try {
+      await this.osnData.createWaSession(`Akun WA ${slotNumber}`);
+      await this.osnData.loadWaSessions();
+    } catch (err: unknown) {
+      const e = err as {error?: {error?: string}; message?: string};
+      this.osnData.showBanner(
+        'error',
+        e?.error?.error || e?.message || `Gagal membuat Akun WA ${slotNumber}.`,
+      );
+    } finally {
+      this.creatingSlot.set(false);
+    }
   }
 
   downloadExcelTemplate(): void {
@@ -1177,6 +1480,17 @@ export class BroadcastView {
   }
 
   async onSendBroadcast(): Promise<void> {
+    const selectedSenders = this.selectedConnectedSenders();
+    if (selectedSenders.length === 0) {
+      this.osnData.showBanner(
+        'error',
+        this.connectedSecondarySenders().length === 0
+          ? 'Broadcast wajib menggunakan Akun ke-2 dan/atau Akun ke-3 (bukan Akun Utama). Hubungkan QR Akun ke-2 atau Akun ke-3 terlebih dahulu.'
+          : 'Centang minimal 1 akun pengirim (Akun ke-2 atau Akun ke-3) sebelum mengirim broadcast.',
+      );
+      return;
+    }
+
     const attachPayload: BroadcastAttachmentPayload | null = this.includeAttachment()
       ? {
           type: this.attachmentType(),
@@ -1226,6 +1540,7 @@ export class BroadcastView {
           ? [this.selectedLabelTarget()]
           : undefined,
         groupCommunityJids: Array.from(this.selectedCommunityJids()),
+        senderSessionIds: selectedSenders.map((s) => s.id),
         messageTemplate: this.messageText(),
         rewriteWithAi: this.rewriteWithAi(),
         includeAttachment: this.includeAttachment(),

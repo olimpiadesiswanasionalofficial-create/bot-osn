@@ -12,6 +12,8 @@ export interface WaQueueConfig {
   maxConcurrentWorkers?: number;
   sendGapMs?: number;
   sendJitterMs?: number;
+  /** Optional dynamic anti-spam gap generator overriding fixed sendGapMs + sendJitterMs. */
+  computeSendGapMs?: (ctx: { sendIndex: number; previousGapMs: number | null }) => number;
   maxRetries?: number;
   retryBaseDelayMs?: number;
 }
@@ -32,6 +34,10 @@ export class WhatsAppReplyQueue {
   private readonly maxConcurrentWorkers: number;
   private readonly sendGapMs: number;
   private readonly sendJitterMs: number;
+  private readonly computeSendGapMs?: (ctx: {
+    sendIndex: number;
+    previousGapMs: number | null;
+  }) => number;
   private readonly maxRetries: number;
   private readonly retryBaseDelayMs: number;
 
@@ -45,6 +51,8 @@ export class WhatsAppReplyQueue {
   private maxConcurrentObserved = 0;
   private lastProcessedAt: string | null = null;
   private lastSendAtMs = 0;
+  private outboundSendCount = 0;
+  private previousOutboundGapMs: number | null = null;
 
   private readonly pendingQueue: (() => void)[] = [];
   private readonly perChatTail = new Map<string, Promise<void>>();
@@ -54,6 +62,7 @@ export class WhatsAppReplyQueue {
     this.maxConcurrentWorkers = Math.max(1, config.maxConcurrentWorkers ?? 8);
     this.sendGapMs = Math.max(0, config.sendGapMs ?? 180);
     this.sendJitterMs = Math.max(0, config.sendJitterMs ?? 60);
+    this.computeSendGapMs = config.computeSendGapMs;
     this.maxRetries = Math.max(0, config.maxRetries ?? 2);
     this.retryBaseDelayMs = Math.max(10, config.retryBaseDelayMs ?? 120);
   }
@@ -102,15 +111,30 @@ export class WhatsAppReplyQueue {
     const nextPromise = this.sendChain.then(async () => {
       this.sendingCount += 1;
       try {
-        const jitter =
-          this.sendJitterMs > 0 ? Math.floor(Math.random() * (this.sendJitterMs + 1)) : 0;
-        const requiredGap = this.sendGapMs + jitter;
+        let requiredGap: number;
+        if (this.computeSendGapMs) {
+          requiredGap = Math.max(
+            0,
+            Math.floor(
+              this.computeSendGapMs({
+                sendIndex: this.outboundSendCount,
+                previousGapMs: this.previousOutboundGapMs,
+              }),
+            ),
+          );
+        } else {
+          const jitter =
+            this.sendJitterMs > 0 ? Math.floor(Math.random() * (this.sendJitterMs + 1)) : 0;
+          requiredGap = this.sendGapMs + jitter;
+        }
         const elapsed = Date.now() - this.lastSendAtMs;
         if (this.lastSendAtMs > 0 && requiredGap > 0 && elapsed < requiredGap) {
           await new Promise((r) => setTimeout(r, requiredGap - elapsed));
         }
+        this.previousOutboundGapMs = requiredGap;
         await fn();
         this.lastSendAtMs = Date.now();
+        this.outboundSendCount += 1;
       } finally {
         this.sendingCount = Math.max(0, this.sendingCount - 1);
       }

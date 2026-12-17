@@ -6,24 +6,44 @@ import {
 } from '@angular/ssr/node';
 import express from 'express';
 import { join } from 'node:path';
+import { isMainThread } from 'node:worker_threads';
+import * as XLSX from 'xlsx';
 import {
+  assessChatAttentionFlag,
+  buildComplaintApologyRestructuringReply,
   buildExcelTemplateCsv,
   buildLupaIdSyncedReply,
+  buildManualRegistrationsPdfBytes,
+  buildManualWaRegistrationConfirmationReply,
+  buildOsnContactsVcf,
+  deBotifyWhatsAppReply,
+  detectPreviousSeasonComplaint,
+  ensureViaPersonaFormatting,
+  evaluateOutboundDuplicateGuard,
   evaluateSopSpecialTransition,
   findSyncedParticipant,
   formatSyncedDatabaseContextForAi,
+  isScheduleInquiryText,
   matchAutomationAutoReply,
   matchWorkflowRule,
   needsLiveCbtCrossCheck,
   parseBroadcastPhoneListCsv,
   parseExternalSyncPayload,
+  parseManualWaRegistration,
   parseWhatsAppCommand,
   renderWorkflowVariables,
   sanitizeExamDurationFromReply,
   validateBroadcastPayload,
   validateCompetitionInput,
   validateScoreReportInput,
+  type RawLegacyParticipantInput,
 } from './app/core/osn-logic';
+import {
+  buildOfficialOlympiadScheduleSummary,
+  normalizeOlympiadScheduleConfig,
+  shouldBypassTemplateForGeminiAi,
+} from './app/core/osn-schedule-and-finalist';
+import { formatBroadcastSenderSummary } from './app/core/wa-multi-session';
 import type {
   AiThinkingPreset,
   AutomationAutoReplyMode,
@@ -31,12 +51,15 @@ import type {
   BroadcastTargetMode,
   EmojiUsageMode,
   FunnelPhase,
+  LegacyFollowUpStatus,
+  ManualWaRegistrationStatus,
   OsnBidang,
   OsnStage,
   OutsideHoursMode,
   PersonaLanguage,
   PersonaTone,
   ScheduledRecurrence,
+  StageReminderRound,
   SyncedGeneralInfoItem,
   WorkflowActionType,
   WorkflowScope,
@@ -44,11 +67,13 @@ import type {
 } from './app/core/osn-models';
 import {
   addCompetition,
+  addLegacyFollowUpImages,
   addStudyMaterial,
   addWarmTargets,
   applyOsnMenuAutomationPreset,
   assignContactLabels,
   broadcastWhatsApp,
+  buildMasterCbtExportBundle,
   clearParticipantState,
   clearWarmLogs,
   createBroadcastJob,
@@ -57,6 +82,8 @@ import {
   deleteAutomationRule,
   deleteBroadcastJob,
   deleteBroadcastTemplate,
+  deleteLegacyFollowUpImage,
+  deleteManualWaRegistration,
   deleteScheduledMessagesBulk,
   deleteSimConversation,
   deleteSyncedInfoItem,
@@ -67,27 +94,45 @@ import {
   getBotConfig,
   getBotWorkflowConfig,
   getBroadcastSnapshot,
+  getChatHistoryLearningSnapshotCached,
+  getChatHistoryPromptContextForPhone,
   getDashboardSummary,
   getExternalBridgeSnapshot,
+  getFinalistClosingFollowUpSnapshot,
   getLabelsSnapshot,
+  getManualWaRegistrationsSnapshot,
+  getParticipantStateByJid,
   getParticipantStates,
+  getRegisteredAutomationSnapshot,
   getUnifiedExternalExportPayload,
   getWaAnalyticsSummarySnapshot,
   getWorkflowExecutionLogs,
   handleBotInteraction,
+  importLegacyFollowUpRows,
   incrementAutomationRuleHit,
   logNotification,
+  markContactManualWaRegistered,
+  markContactNeedsAdminHandling,
   markScheduledMessageResend,
   recomputeAllAutoLabels,
   recordScoreReport,
+  refreshChatHistoryLearningSnapshot,
   registerSseClient,
   removeCompetition,
+  removeLeadFollowUpRecord,
   resolveLabelContactKey,
   saveBroadcastTemplate,
+  setSimChatAttentionFlag,
   stopBroadcastJob,
+  syncFinalistClosingFollowUps,
+  syncLeadFollowUpsWithCbtDb,
   syncParticipantStateWithDb,
+  syncSavedContactsAndRegisteredAutomation,
   toggleArchiveSimConversation,
   toggleAutomationRule,
+  toggleLegacyFollowUpImage,
+  togglePauseLeadFollowUp,
+  togglePauseRegisteredSimulasiFollowUp,
   togglePinBotMessage,
   togglePinSimConversation,
   toggleWarmTarget,
@@ -98,7 +143,12 @@ import {
   updateBotConfig,
   updateBotWorkflowConfig,
   updateExternalBridgeConfig,
+  updateFinalistFollowUpAction,
+  updateLegacyFollowUpConfig,
+  updateLegacyFollowUpContactStatus,
+  updateManualWaRegistration,
   upsertAutomationRule,
+  upsertManualWaRegistration,
   upsertParticipantStateManual,
   upsertSyncedInfoItems,
   upsertSyncedParticipants,
@@ -108,57 +158,122 @@ import { getOrCreateUser } from './db/users.js';
 import {
   buildNonSurrenderFallbackReply,
   generateOsnStudyModule,
+  rewriteAutomationReplyNaturally,
   solveOsnQueryWithHighThinking,
 } from './lib/gemini.js';
 import { optionalAuth, requireAuth, type AuthRequest } from './middleware/auth.js';
 import {
+  generateCbtMasterExportPdfBuffer,
+  saveStaticCbtExportPdfCopy,
+} from './server/cbt-export-pdf.js';
+import {
   crossCheckExternalCbtDataNow,
+  handoverAllDataToCbtOsnDashboard,
   syncFromExternalAppNow,
 } from './server/external-bridge.js';
 import {
+  confirmRegisteredParticipantNow,
+  createWaSession,
   createWhatsAppChannel,
   deleteRealWaChat,
   disconnectWaGateway,
   dispatchFollowupBroadcast,
+  dispatchStageReminderFollowup,
   fetchOlderHistoryForChat,
   forceRefreshAllAvatarsAndSync,
   getAvatarImage,
   getBackgroundDaemonStatus,
   getJoinedWaGroupsWithMembers,
+  getLiveLegacyFollowUpSnapshot,
+  getLiveSavedOsnContactsSnapshot,
   getLiveWarmSnapshot,
   getRealWaState,
   getWaMediaContent,
   getWaQrState,
   getWaQueueStats,
+  getWaSessionsSnapshot,
   isWaSocketReadyForWarm,
   joinWhatsAppChannelByInvite,
+  logoutAndDeleteAllWaSessions,
+  markRealWaChatRead,
   postWhatsAppStatus,
+  previewFinalistClosingFollowUpMessage,
+  previewLegacyFollowUpMessage,
   previewWarmMessage,
   refreshWaQrSession,
+  removeOrLogoutWaSession,
+  renameWaSession,
   requestWaPairingCode,
   rescheduleWarmDaemon,
+  resolveLiveBroadcastSenderPool,
   runAutomationScheduleCycleNow,
+  runFinalistClosingFollowUpCycleNow,
+  runRegisteredAutomationCycleNow,
   saveWarmConfigAndReschedule,
   sendMediaViaWhatsAppGateway,
   sendViaWhatsAppGateway,
   sendWhatsAppChannelPost,
+  setRealWaChatFlag,
   startAutomationScheduleLoop,
   startBackgroundBotDaemon,
   startBroadcastExecutionLoop,
+  sweepUnansweredChatsNow,
+  switchActiveWaSession,
+  syncFormattedContactsToWhatsAppNow,
+  syncLegacyContactsToWhatsAppBatch,
   toggleArchiveRealWaChat,
   togglePinRealWaChat,
   togglePinRealWaMessage,
   triggerWarmCycle,
 } from './server/wa-gateway.js';
 
+const sandboxRecentAutomationOutputsByRule = new Map<string, string[]>();
+
+function extractRequestedSessionId(req: express.Request): string | undefined {
+  const q = req.query['sessionId'];
+  if (typeof q === 'string' && q.trim()) return q.trim();
+  const body = req.body as Record<string, unknown> | undefined;
+  if (body && typeof body['sessionId'] === 'string' && body['sessionId'].trim()) {
+    return body['sessionId'].trim();
+  }
+  return undefined;
+}
+
 const browserDistFolder = join(import.meta.dirname, '../browser');
 
 const app = express();
 const angularApp = new AngularNodeAppEngine();
 
-// Jalankan daemon Bot WhatsApp & jadwal otomatisasi secara otomatis di latar belakang tanpa menunggu UI dibuka
-startBackgroundBotDaemon();
-startAutomationScheduleLoop();
+let backgroundDaemonsStarted = false;
+function ensureBackgroundDaemonsStarted(): void {
+  if (backgroundDaemonsStarted) return;
+  if (!isMainThread || process.argv.includes('build')) return;
+  backgroundDaemonsStarted = true;
+  startBackgroundBotDaemon();
+  startAutomationScheduleLoop();
+}
+
+// Only auto-boot daemons in live `ng serve` (never during `ng build` / SSR route extraction worker threads).
+if (
+  isMainThread &&
+  process.argv.includes('serve') &&
+  !process.argv.includes('build')
+) {
+  const devBootTimer = setTimeout(() => {
+    ensureBackgroundDaemonsStarted();
+  }, 8000);
+  devBootTimer.unref?.();
+}
+
+app.use((_req, _res, next) => {
+  if (!backgroundDaemonsStarted && isMainThread && !process.argv.includes('build')) {
+    const reqBootTimer = setTimeout(() => {
+      ensureBackgroundDaemonsStarted();
+    }, 50);
+    reqBootTimer.unref?.();
+  }
+  next();
+});
 
 app.use(express.json({ limit: '45mb' }));
 
@@ -171,6 +286,8 @@ app.use(
     '/api/bot/labels',
     '/api/bot/automation',
     '/api/bot/broadcasts',
+    '/api/bot/cbt-export',
+    '/api/bot/chat-learning',
   ],
   (req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -293,13 +410,90 @@ app.get('/api/bot/daemon-status', (_req, res) => {
   res.json({ daemon: getBackgroundDaemonStatus() });
 });
 
-app.get('/api/bot/analytics', (_req, res) => {
-  res.json({ analytics: getWaAnalyticsSummarySnapshot(getWaQueueStats()) });
+app.get('/api/bot/analytics', (req, res) => {
+  res.json({
+    analytics: getWaAnalyticsSummarySnapshot(getWaQueueStats(extractRequestedSessionId(req))),
+  });
 });
 
-app.get('/api/bot/qr', async (_req, res) => {
+// --- Multi-Session WhatsApp Account Management ---
+
+app.get('/api/bot/wa-sessions', (_req, res) => {
+  res.json({ snapshot: getWaSessionsSnapshot() });
+});
+
+app.post('/api/bot/wa-sessions', async (req, res) => {
   try {
-    const waQr = await getWaQrState(true);
+    const label = typeof req.body?.label === 'string' ? req.body.label.trim() : undefined;
+    const switchToNew = req.body?.switchToNew !== false;
+    const result = await createWaSession({ label, switchToNew });
+    res.status(201).json({
+      ...result,
+      botConfig: getBotConfig(),
+    });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal membuat sesi akun WhatsApp baru.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.post('/api/bot/wa-sessions/:id/switch', async (req, res) => {
+  try {
+    const id = decodeURIComponent(String(req.params['id'] ?? '')).trim();
+    const result = await switchActiveWaSession(id);
+    res.json({
+      ...result,
+      botConfig: getBotConfig(),
+    });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal berpindah sesi akun WhatsApp.';
+    res.status(404).json({ error: msg });
+  }
+});
+
+app.patch('/api/bot/wa-sessions/:id', (req, res) => {
+  try {
+    const id = decodeURIComponent(String(req.params['id'] ?? '')).trim();
+    const label = String(req.body?.label ?? '').trim();
+    const snapshot = renameWaSession(id, label);
+    res.json({ snapshot, botConfig: getBotConfig() });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal mengubah nama akun WhatsApp.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.delete('/api/bot/wa-sessions/:id', async (req, res) => {
+  try {
+    const id = decodeURIComponent(String(req.params['id'] ?? '')).trim();
+    const logoutOnly = req.query['logoutOnly'] === '1';
+    const result = await removeOrLogoutWaSession(id, { removeSlot: !logoutOnly });
+    res.json({
+      ...result,
+      botConfig: getBotConfig(),
+    });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal menghapus atau keluar sesi akun WhatsApp.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.post('/api/bot/wa-sessions/logout-all', async (_req, res) => {
+  try {
+    const result = await logoutAndDeleteAllWaSessions();
+    res.json({
+      ...result,
+      botConfig: getBotConfig(),
+    });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal logout dan menghapus seluruh sesi WhatsApp.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+app.get('/api/bot/qr', async (req, res) => {
+  try {
+    const waQr = await getWaQrState(true, extractRequestedSessionId(req));
     res.json({ waQr });
   } catch (error: unknown) {
     const msg =
@@ -308,9 +502,9 @@ app.get('/api/bot/qr', async (_req, res) => {
   }
 });
 
-app.post('/api/bot/qr/refresh', async (_req, res) => {
+app.post('/api/bot/qr/refresh', async (req, res) => {
   try {
-    const waQr = await refreshWaQrSession();
+    const waQr = await refreshWaQrSession(extractRequestedSessionId(req));
     res.json({ waQr });
   } catch (error: unknown) {
     const msg =
@@ -324,7 +518,7 @@ app.post('/api/bot/qr/refresh', async (_req, res) => {
 app.post('/api/bot/pair-code', async (req, res) => {
   try {
     const phoneNumber = String(req.body?.phoneNumber ?? '').trim();
-    const waQr = await requestWaPairingCode(phoneNumber);
+    const waQr = await requestWaPairingCode(phoneNumber, extractRequestedSessionId(req));
     res.json({ waQr });
   } catch (error: unknown) {
     const msg =
@@ -335,10 +529,14 @@ app.post('/api/bot/pair-code', async (req, res) => {
   }
 });
 
-app.post('/api/bot/disconnect', async (_req, res) => {
+app.post('/api/bot/disconnect', async (req, res) => {
   try {
-    const waQr = await disconnectWaGateway();
-    res.json({ botConfig: getBotConfig(), waQr });
+    const waQr = await disconnectWaGateway(extractRequestedSessionId(req));
+    res.json({
+      botConfig: getBotConfig(),
+      waQr,
+      snapshot: getWaSessionsSnapshot(),
+    });
   } catch (error: unknown) {
     const msg =
       error instanceof Error
@@ -348,13 +546,14 @@ app.post('/api/bot/disconnect', async (_req, res) => {
   }
 });
 
-app.get('/api/bot/wa-state', (_req, res) => {
-  res.json(getRealWaState());
+app.get('/api/bot/wa-state', (req, res) => {
+  res.json(getRealWaState(extractRequestedSessionId(req)));
 });
 
 app.post('/api/bot/wa-status', async (req, res) => {
   try {
     const body = req.body ?? {};
+    const sessionId = extractRequestedSessionId(req);
     const text = typeof body.text === 'string' ? body.text.trim() : undefined;
     const caption = typeof body.caption === 'string' ? body.caption.trim() : undefined;
     const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
@@ -375,6 +574,7 @@ app.post('/api/bot/wa-status', async (req, res) => {
       mediaBuffer,
       mimeType,
       caption,
+      sessionId,
     });
     res.status(201).json({ state });
   } catch (error: unknown) {
@@ -387,7 +587,7 @@ app.post('/api/bot/wa-status', async (req, res) => {
 app.post('/api/bot/wa-channel/join', async (req, res) => {
   try {
     const invite = String(req.body?.invite ?? '').trim();
-    const state = await joinWhatsAppChannelByInvite(invite);
+    const state = await joinWhatsAppChannelByInvite(invite, extractRequestedSessionId(req));
     res.status(201).json({ state });
   } catch (error: unknown) {
     const msg =
@@ -401,7 +601,11 @@ app.post('/api/bot/wa-channel/create', async (req, res) => {
     const name = String(req.body?.name ?? '').trim();
     const description =
       typeof req.body?.description === 'string' ? req.body.description.trim() : undefined;
-    const state = await createWhatsAppChannel({ name, description });
+    const state = await createWhatsAppChannel({
+      name,
+      description,
+      sessionId: extractRequestedSessionId(req),
+    });
     res.status(201).json({ state });
   } catch (error: unknown) {
     const msg =
@@ -414,7 +618,11 @@ app.post('/api/bot/wa-channel/send', async (req, res) => {
   try {
     const channelJid = String(req.body?.channelJid ?? '').trim();
     const text = String(req.body?.text ?? '').trim();
-    const state = await sendWhatsAppChannelPost({ channelJid, text });
+    const state = await sendWhatsAppChannelPost({
+      channelJid,
+      text,
+      sessionId: extractRequestedSessionId(req),
+    });
     res.status(201).json({ state });
   } catch (error: unknown) {
     const msg =
@@ -429,7 +637,7 @@ app.get('/api/bot/avatar', async (req, res) => {
     res.status(400).end();
     return;
   }
-  const avatar = await getAvatarImage(jid);
+  const avatar = await getAvatarImage(jid, extractRequestedSessionId(req));
   if (!avatar) {
     res.status(404).end();
     return;
@@ -447,7 +655,7 @@ app.get('/api/bot/media', async (req, res) => {
     return;
   }
 
-  const media = await getWaMediaContent(jid, id);
+  const media = await getWaMediaContent(jid, id, extractRequestedSessionId(req));
   if (!media) {
     res.status(404).end();
     return;
@@ -479,9 +687,9 @@ app.get('/api/bot/media', async (req, res) => {
   res.send(media.buffer);
 });
 
-app.post('/api/bot/wa-sync', async (_req, res) => {
+app.post('/api/bot/wa-sync', async (req, res) => {
   try {
-    const state = await forceRefreshAllAvatarsAndSync();
+    const state = await forceRefreshAllAvatarsAndSync(extractRequestedSessionId(req));
     res.json({ state });
   } catch (error: unknown) {
     const msg =
@@ -495,20 +703,21 @@ app.post('/api/bot/wa-sync', async (_req, res) => {
 app.post('/api/bot/wa-send', async (req, res) => {
   try {
     const body = req.body ?? {};
+    const sessionId = extractRequestedSessionId(req);
     const jid = String(body.jid ?? '').trim();
     const text = String(body.text ?? '').trim();
     if (!jid || !text) {
       res.status(400).json({ error: 'JID dan isi pesan WhatsApp wajib diisi.' });
       return;
     }
-    const sent = await sendViaWhatsAppGateway(jid, text);
+    const sent = await sendViaWhatsAppGateway(jid, text, sessionId);
     if (!sent) {
       res.status(503).json({
         error: 'Perangkat WhatsApp belum terhubung melalui scan barcode QR.',
       });
       return;
     }
-    res.status(201).json({ sent, state: getRealWaState() });
+    res.status(201).json({ sent, state: getRealWaState(sessionId) });
   } catch (error: unknown) {
     const msg =
       error instanceof Error ? error.message : 'Gagal mengirim pesan WhatsApp.';
@@ -519,6 +728,7 @@ app.post('/api/bot/wa-send', async (req, res) => {
 app.post('/api/bot/wa-send-media', async (req, res) => {
   try {
     const body = req.body ?? {};
+    const sessionId = extractRequestedSessionId(req);
     const jid = String(body.jid ?? '').trim();
     const dataUrl = String(body.dataUrl ?? '').trim();
     const fileName = typeof body.fileName === 'string' ? body.fileName.trim() : undefined;
@@ -545,6 +755,7 @@ app.post('/api/bot/wa-send-media', async (req, res) => {
       mimeType,
       fileName,
       caption,
+      sessionId,
     });
     if (!sent) {
       res.status(503).json({
@@ -552,7 +763,7 @@ app.post('/api/bot/wa-send-media', async (req, res) => {
       });
       return;
     }
-    res.status(201).json({ sent, state: getRealWaState() });
+    res.status(201).json({ sent, state: getRealWaState(sessionId) });
   } catch (error: unknown) {
     const msg =
       error instanceof Error ? error.message : 'Gagal mengirim media WhatsApp.';
@@ -563,13 +774,14 @@ app.post('/api/bot/wa-send-media', async (req, res) => {
 app.post('/api/bot/wa-history', async (req, res) => {
   try {
     const body = req.body ?? {};
+    const sessionId = extractRequestedSessionId(req);
     const jid = String(body.jid ?? '').trim();
     if (!jid) {
       res.status(400).json({ error: 'JID chat wajib diisi.' });
       return;
     }
-    const result = await fetchOlderHistoryForChat(jid);
-    res.json({ ...result, state: getRealWaState() });
+    const result = await fetchOlderHistoryForChat(jid, sessionId);
+    res.json({ ...result, state: getRealWaState(sessionId) });
   } catch (error: unknown) {
     const msg =
       error instanceof Error
@@ -631,7 +843,15 @@ app.post('/api/bot/followup-broadcast', async (req, res) => {
     const targetJidOrPhone =
       typeof body.targetJidOrPhone === 'string' ? body.targetJidOrPhone.trim() : undefined;
 
-    const result = await dispatchFollowupBroadcast({ stage, targetJidOrPhone });
+    const senderSessionIds = Array.isArray(body.senderSessionIds)
+      ? body.senderSessionIds.map((id: unknown) => String(id).trim()).filter(Boolean)
+      : undefined;
+
+    const result = await dispatchFollowupBroadcast({
+      stage,
+      targetJidOrPhone,
+      senderSessionIds,
+    });
     res.status(201).json(result);
   } catch (error: unknown) {
     const msg =
@@ -656,7 +876,7 @@ app.patch('/api/bot/workflow', (req, res) => {
   const outsideHoursMode = body.outsideHoursMode as OutsideHoursMode | undefined;
 
   const updated = updateBotWorkflowConfig({
-    sopVersion: 'lkp-prestasi-v6',
+    sopVersion: 'lkp-prestasi-v12-kb-m1-m5',
     ...(typeof body.botPersonaName === 'string' && body.botPersonaName.trim()
       ? { botPersonaName: body.botPersonaName.trim() }
       : {}),
@@ -693,6 +913,34 @@ app.patch('/api/bot/workflow', (req, res) => {
       : {}),
     ...(typeof body.autoFollowupScheduleEnabled === 'boolean'
       ? { autoFollowupScheduleEnabled: body.autoFollowupScheduleEnabled }
+      : {}),
+    ...(typeof body.autoLeadFollowUpEnabled === 'boolean'
+      ? { autoLeadFollowUpEnabled: body.autoLeadFollowUpEnabled }
+      : {}),
+    ...(Array.isArray(body.leadFollowUpDelaysMinutes)
+      ? {
+          leadFollowUpDelaysMinutes: body.leadFollowUpDelaysMinutes
+            .map((v: unknown) => Math.max(1, Math.min(10080, Math.round(Number(v)))))
+            .filter((n: number) => Number.isFinite(n) && n > 0)
+            .slice(0, 6),
+        }
+      : {}),
+    ...(typeof body.autoSaveFormattedContactsEnabled === 'boolean'
+      ? { autoSaveFormattedContactsEnabled: body.autoSaveFormattedContactsEnabled }
+      : {}),
+    ...(typeof body.autoRegistrationConfirmEnabled === 'boolean'
+      ? { autoRegistrationConfirmEnabled: body.autoRegistrationConfirmEnabled }
+      : {}),
+    ...(typeof body.autoSimulasiFollowUpEnabled === 'boolean'
+      ? { autoSimulasiFollowUpEnabled: body.autoSimulasiFollowUpEnabled }
+      : {}),
+    ...(Array.isArray(body.simulasiFollowUpDelaysMinutes)
+      ? {
+          simulasiFollowUpDelaysMinutes: body.simulasiFollowUpDelaysMinutes
+            .map((v: unknown) => Math.max(1, Math.min(10080, Math.round(Number(v)))))
+            .filter((n: number) => Number.isFinite(n) && n > 0)
+            .slice(0, 6),
+        }
       : {}),
     ...(typeof body.followupH2Template === 'string'
       ? { followupH2Template: body.followupH2Template.trim() }
@@ -815,13 +1063,92 @@ app.patch('/api/bot/workflow', (req, res) => {
             .filter(Boolean),
         }
       : {}),
+    ...(body.olympiadSchedule && typeof body.olympiadSchedule === 'object'
+      ? {
+          olympiadSchedule: normalizeOlympiadScheduleConfig(body.olympiadSchedule),
+        }
+      : {}),
+    ...(typeof body.autoFinalistClosingFollowUpEnabled === 'boolean'
+      ? { autoFinalistClosingFollowUpEnabled: body.autoFinalistClosingFollowUpEnabled }
+      : {}),
+    ...(Array.isArray(body.finalistFollowUpDelaysMinutes)
+      ? {
+          finalistFollowUpDelaysMinutes: body.finalistFollowUpDelaysMinutes
+            .map((n: unknown) => Math.max(1, Math.round(Number(n))))
+            .filter((n: number) => Number.isFinite(n) && n > 0),
+        }
+      : {}),
   });
 
   res.json({
     workflow: updated,
     logs: getWorkflowExecutionLogs(),
     participantStates: getParticipantStates(),
+    finalistFollowUps: getFinalistClosingFollowUpSnapshot(),
   });
+});
+
+app.get('/api/bot/workflow/finalist-followups', (_req, res) => {
+  const dbSnap = getExternalBridgeSnapshot();
+  const snapshot = syncFinalistClosingFollowUps(dbSnap.participants);
+  res.json({ snapshot });
+});
+
+app.post('/api/bot/workflow/finalist-followups/action', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const action = String(body.action ?? '').trim();
+
+    if (action === 'preview') {
+      const preview = await previewFinalistClosingFollowUpMessage({
+        step: typeof body.step === 'number' ? body.step : 1,
+        variantOffset: typeof body.variantOffset === 'number' ? body.variantOffset : undefined,
+        useAi: typeof body.useAi === 'boolean' ? body.useAi : true,
+      });
+      res.json({ preview, snapshot: getFinalistClosingFollowUpSnapshot() });
+      return;
+    }
+
+    if (action === 'run-now') {
+      const result = await runFinalistClosingFollowUpCycleNow();
+      res.json(result);
+      return;
+    }
+
+    if (action === 'sync') {
+      const dbSnap = getExternalBridgeSnapshot();
+      const snapshot = syncFinalistClosingFollowUps(dbSnap.participants);
+      recomputeAllAutoLabels();
+      res.json({ snapshot });
+      return;
+    }
+
+    if (action === 'toggle') {
+      const enabled = Boolean(body.enabled);
+      updateBotWorkflowConfig({ autoFinalistClosingFollowUpEnabled: enabled });
+      const dbSnap = getExternalBridgeSnapshot();
+      const snapshot = syncFinalistClosingFollowUps(dbSnap.participants);
+      res.json({ snapshot, workflow: getBotWorkflowConfig() });
+      return;
+    }
+
+    if (action === 'pause' || action === 'resume' || action === 'reset') {
+      const key = String(body.key ?? '').trim();
+      if (!key) {
+        res.status(400).json({ error: 'Key peserta finalis wajib diisi.' });
+        return;
+      }
+      const snapshot = updateFinalistFollowUpAction(action, key);
+      res.json({ snapshot });
+      return;
+    }
+
+    res.status(400).json({ error: `Aksi finalist follow-up tidak dikenal: ${action}` });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Gagal memproses aksi follow-up finalis.',
+    });
+  }
 });
 
 app.post('/api/bot/workflow/rules', (req, res) => {
@@ -938,10 +1265,23 @@ app.post('/api/bot/workflow/test', async (req, res) => {
       latencyMs: 0,
     };
 
-    if (needsLiveCbtCrossCheck(text, Boolean(matchedSyncedParticipant))) {
+    const askingSchedule = isScheduleInquiryText(text);
+    const currentSchedCheck = buildOfficialOlympiadScheduleSummary(
+      config.olympiadSchedule,
+      dbSnapshot.infoItems,
+      crossCheckMeta.sourceUrl,
+    );
+
+    if (
+      needsLiveCbtCrossCheck(text, Boolean(matchedSyncedParticipant)) ||
+      (askingSchedule &&
+        !currentSchedCheck.isAdminConfigured &&
+        (!currentSchedCheck.hasSyncedDates ||
+          Date.now() - Date.parse(crossCheckMeta.checkedAt || '0') > 30_000))
+    ) {
       const checked = await crossCheckExternalCbtDataNow({
         maxAgeMs: 12_000,
-        force: !matchedSyncedParticipant,
+        force: !matchedSyncedParticipant || (askingSchedule && !currentSchedCheck.hasSyncedDates),
         timeoutMs: 3600,
       });
       dbSnapshot = checked.snapshot;
@@ -960,6 +1300,11 @@ app.post('/api/bot/workflow/test', async (req, res) => {
           text,
         });
     }
+    const syncedSched = buildOfficialOlympiadScheduleSummary(
+      config.olympiadSchedule,
+      dbSnapshot.infoItems,
+      crossCheckMeta.sourceUrl,
+    );
 
     if (matchedSyncedParticipant) {
       tracked.state = {
@@ -1011,9 +1356,86 @@ app.post('/api/bot/workflow/test', async (req, res) => {
         })
       : { matched: false, replyText: '', rule: null };
 
-    if (match.handoffTriggered) {
+    const isUnregisteredLead = !isGroup && !matchedSyncedParticipant;
+    const isNewLead =
+      typeof body.isNewLead === 'boolean' ? body.isNewLead : isUnregisteredLead;
+
+    const complaintCheck =
+      !isGroup && text.trim() ? detectPreviousSeasonComplaint(text) : null;
+    const manualReg = !isGroup && text.trim() ? parseManualWaRegistration(text) : null;
+    let updatedAutoLabels = matchedLabelRec?.labels ?? [];
+
+    if (complaintCheck?.isComplaint && !isGroup) {
+      const updatedSnap = markContactNeedsAdminHandling({
+        jidOrPhone,
+        phoneNumber: jidOrPhone,
+        reason: complaintCheck.summaryReason,
+      });
+      const updatedRec = updatedSnap.contacts.find(
+        (c) =>
+          c.jid === jidOrPhone ||
+          c.key === jidOrPhone ||
+          (contactDigits && c.phoneDigits === contactDigits),
+      );
+      if (updatedRec) {
+        updatedAutoLabels = updatedRec.labels;
+        tracked.state = getParticipantStateByJid(jidOrPhone) || tracked.state;
+      }
+    } else if (manualReg?.isManualRegistration && !isGroup) {
+      const updatedSnap = markContactManualWaRegistered({
+        jidOrPhone,
+        phoneNumber: jidOrPhone,
+        manualReg,
+      });
+      const updatedRec = updatedSnap.contacts.find(
+        (c) =>
+          c.jid === jidOrPhone ||
+          c.key === jidOrPhone ||
+          (contactDigits && c.phoneDigits === contactDigits),
+      );
+      if (updatedRec) {
+        updatedAutoLabels = updatedRec.labels;
+        tracked.state = getParticipantStateByJid(jidOrPhone) || tracked.state;
+      }
+    }
+
+    let thinkingMode: 'fast' | 'deep' | null = null;
+    let thinkingReason: string | null = null;
+    let aiStatusTag: { color: 'none' | 'yellow' | 'red'; reason: string } | null = null;
+    let aiFailed = false;
+    const personaName = config.botPersonaName || 'Naura';
+
+    const bypassAutoCheck = automationMatch.matched
+      ? shouldBypassTemplateForGeminiAi({
+          text,
+          hasImage,
+          matchedRuleMatchMode: automationMatch.rule?.matchMode ?? null,
+          matchedRuleKeywords: automationMatch.rule?.keywords ?? null,
+          isReplyAllMode: !automationMatch.rule,
+        })
+      : { bypassTemplate: false, reason: '' };
+    const bypassWfTemplateCheck =
+      rule?.actionType === 'fixed_template'
+        ? shouldBypassTemplateForGeminiAi({
+            text,
+            hasImage,
+            matchedRuleMatchMode: (rule.triggerType as string) === 'exact' ? 'exact' : 'contains',
+            matchedRuleKeywords: rule.triggerPattern,
+          })
+        : { bypassTemplate: false, reason: '' };
+    const bypassedTemplateForAi =
+      (automationMatch.matched && bypassAutoCheck.bypassTemplate) ||
+      (rule?.actionType === 'fixed_template' && bypassWfTemplateCheck.bypassTemplate);
+
+    if (complaintCheck?.isComplaint && !isGroup) {
+      replyPreview = buildComplaintApologyRestructuringReply({
+        category: complaintCheck.category,
+        personaName,
+      });
+      modelUsed = 'Komplain Lead Lama -> BUTUH PENANGANAN ADMIN';
+    } else if (match.handoffTriggered) {
       const org = config.organizationName || 'Tim Pusat LKP Prestasi Nusantara';
-      replyPreview = `Terima kasih banyak sudah menghubungi kami ya Bunda/Ayah 🙏😊. Permintaan Bunda/Ayah langsung kami teruskan ke tim pusat ${org} agar segera dibantu lebih lanjut. Mohon ditunggu sebentar dengan tenang ya Bunda/Ayah ✨`;
+      replyPreview = `Terima kasih banyak sudah menghubungi kami ya Ayah/Bunda 🙏☺️. Permintaan Ayah/Bunda langsung ${personaName} teruskan ke tim pusat ${org} agar segera dibantu lebih lanjut ya.`;
       modelUsed = 'Eskalasi Human Handoff';
     } else if (match.outsideHoursTriggered) {
       replyPreview = renderWorkflowVariables(
@@ -1022,38 +1444,110 @@ app.post('/api/bot/workflow/test', async (req, res) => {
         { senderName: 'Bunda/Ayah', phone: jidOrPhone, config, state: tracked.state },
       );
       modelUsed = 'Balasan Luar Jam Operasional';
+    } else if (manualReg?.isManualRegistration) {
+      replyPreview = buildManualWaRegistrationConfirmationReply(manualReg, {
+        isNewLead,
+        portalUrl: config.registrationPortalUrl || 'https://ujiancbt.ai.studio/',
+        personaName,
+      });
+      modelUsed = 'Konfirmasi & Auto-Label DAFTAR MANUAL WA';
     } else if (isSyncedIdLookupIntent && matchedSyncedParticipant) {
-      replyPreview = buildLupaIdSyncedReply(matchedSyncedParticipant);
+      replyPreview = buildLupaIdSyncedReply(matchedSyncedParticipant, personaName);
       modelUsed = 'Cross-Check Live CBT OSN (https://ujiancbt.ai.studio/)';
-    } else if (automationMatch.matched && automationMatch.replyText) {
-      replyPreview = renderWorkflowVariables(automationMatch.replyText, {
+    } else if (
+      automationMatch.matched &&
+      automationMatch.replyText &&
+      !bypassAutoCheck.bypassTemplate
+    ) {
+      let baseRendered = renderWorkflowVariables(automationMatch.replyText, {
         senderName: 'Bunda/Ayah',
         phone: jidOrPhone,
         config,
         state: tracked.state,
       });
+      if (askingSchedule && syncedSched.hasSyncedDates) {
+        baseRendered = `${syncedSched.formattedBlock}\n\n${baseRendered}`;
+      }
+      const ruleIdKey = automationMatch.rule?.id || 'automation-reply-all';
+      const recentList = sandboxRecentAutomationOutputsByRule.get(ruleIdKey) ?? [];
+      const humanized = await rewriteAutomationReplyNaturally({
+        baseReply: baseRendered,
+        phoneOrJid: jidOrPhone,
+        ruleId: ruleIdKey,
+        inboundText: text,
+        recentRuleOutputs: recentList,
+        personaName,
+        isNewLead,
+        kind: 'automation',
+      });
+      replyPreview = humanized.text;
+      recentList.push(replyPreview);
+      if (recentList.length > 20) recentList.splice(0, recentList.length - 20);
+      sandboxRecentAutomationOutputsByRule.set(ruleIdKey, recentList);
       if (automationMatch.rule) {
         incrementAutomationRuleHit(automationMatch.rule.id);
       }
       modelUsed = automationMatch.rule
-        ? `Automation Auto Reply (${automationMatch.rule.menuTitle || automationMatch.rule.id})`
-        : 'Automation Auto Reply (Reply All)';
+        ? `Automation Auto Reply Unik (${automationMatch.rule.menuTitle || automationMatch.rule.id})`
+        : 'Automation Auto Reply Unik (Reply All)';
     } else if (specialSop?.triggered) {
-      replyPreview = renderWorkflowVariables(specialSop.replyTemplate, {
+      let baseRendered = renderWorkflowVariables(specialSop.replyTemplate, {
         senderName: 'Bunda/Ayah',
         phone: jidOrPhone,
         config,
         state: tracked.state,
       });
+      if (askingSchedule && syncedSched.hasSyncedDates) {
+        baseRendered = `${syncedSched.formattedBlock}\n\n${baseRendered}`;
+      }
+      const ruleIdKey = `special-sop:${specialSop.ruleName}`;
+      const recentList = sandboxRecentAutomationOutputsByRule.get(ruleIdKey) ?? [];
+      const humanized = await rewriteAutomationReplyNaturally({
+        baseReply: baseRendered,
+        phoneOrJid: jidOrPhone,
+        ruleId: ruleIdKey,
+        inboundText: text,
+        recentRuleOutputs: recentList,
+        personaName,
+        isNewLead,
+        kind: 'automation',
+      });
+      replyPreview = humanized.text;
+      recentList.push(replyPreview);
+      if (recentList.length > 20) recentList.splice(0, recentList.length - 20);
+      sandboxRecentAutomationOutputsByRule.set(ruleIdKey, recentList);
       modelUsed = specialSop.ruleName;
-    } else if (rule?.actionType === 'fixed_template' && (rule.id !== 'sop-faq-lupa-id' || matchedSyncedParticipant)) {
-      replyPreview = renderWorkflowVariables(rule.actionPayload || config.welcomeMessageText, {
+    } else if (
+      rule?.actionType === 'fixed_template' &&
+      !bypassWfTemplateCheck.bypassTemplate &&
+      (rule.id !== 'sop-faq-lupa-id' || matchedSyncedParticipant)
+    ) {
+      let baseRendered = renderWorkflowVariables(rule.actionPayload || config.welcomeMessageText, {
         senderName: 'Bunda/Ayah',
         phone: jidOrPhone,
         config,
         state: tracked.state,
       });
-      modelUsed = 'Template SOP Workflow';
+      if (askingSchedule && syncedSched.hasSyncedDates) {
+        baseRendered = `${syncedSched.formattedBlock}\n\n${baseRendered}`;
+      }
+      const ruleIdKey = `wf-template:${rule.id}`;
+      const recentList = sandboxRecentAutomationOutputsByRule.get(ruleIdKey) ?? [];
+      const humanized = await rewriteAutomationReplyNaturally({
+        baseReply: baseRendered,
+        phoneOrJid: jidOrPhone,
+        ruleId: ruleIdKey,
+        inboundText: text,
+        recentRuleOutputs: recentList,
+        personaName,
+        isNewLead,
+        kind: 'automation',
+      });
+      replyPreview = humanized.text;
+      recentList.push(replyPreview);
+      if (recentList.length > 20) recentList.splice(0, recentList.length - 20);
+      sandboxRecentAutomationOutputsByRule.set(ruleIdKey, recentList);
+      modelUsed = 'Template SOP Workflow (Unik)';
     } else if (rule?.actionType === 'command_route') {
       const parsed = parseWhatsAppCommand(text);
       const sim = await handleBotInteraction({
@@ -1072,18 +1566,22 @@ app.post('/api/bot/workflow/test', async (req, res) => {
         config.groupPrefix && text.toLowerCase().startsWith(config.groupPrefix.toLowerCase())
           ? text.slice(config.groupPrefix.length).trim()
           : text;
+      const recentBotRepliesBody = Array.isArray(body.recentBotReplies)
+        ? body.recentBotReplies.filter((x: unknown): x is string => typeof x === 'string')
+        : [];
+      const chatMemoryCtx = getChatHistoryPromptContextForPhone(jidOrPhone);
       try {
         const aiRes = await solveOsnQueryWithHighThinking({
           bidang: 'Matematika & Sains OSN',
           query:
             cleanQuery ||
             (hasImage ? 'Analisis screenshot/gambar yang diunggah Bunda/Ayah pada uji sandbox.' : 'Halo'),
-          contextHint: `Simulasi Sandbox Sapaan Wajib: Bunda/Ayah (${isGroup ? 'Grup' : 'Pribadi'})`,
+          contextHint: `Simulasi Sandbox Sapaan Wajib: Ayah/Bunda (${isGroup ? 'Grup' : 'Pribadi'})`,
           systemInstructionOverride: config.systemInstruction,
           thinkingLevel: config.thinkingLevel,
           responseStyle: config.responseStyle,
-          rulePromptSuffix: rule?.actionPayload,
-          botPersonaName: config.botPersonaName,
+          rulePromptSuffix: bypassedTemplateForAi ? undefined : rule?.actionPayload,
+          botPersonaName: personaName,
           botRoleTitle: config.botRoleTitle,
           organizationName: config.organizationName,
           targetAudience: config.targetAudience,
@@ -1099,17 +1597,27 @@ app.post('/api/bot/workflow/test', async (req, res) => {
           knowledgeBaseContext: config.knowledgeBaseContext,
           forbiddenTopics: config.forbiddenTopics,
           maxReplyChars: config.maxReplyChars,
+          isUnregisteredLead,
+          isNewLead,
           syncedDatabaseContext: formatSyncedDatabaseContextForAi(
             matchedSyncedParticipant,
             dbSnapshot.infoItems,
             dbSnapshot.participants.length,
             crossCheckMeta,
           ),
-          timeoutMs: 7000,
+          syncedScheduleBlock: syncedSched.hasSyncedDates ? syncedSched.formattedBlock : undefined,
+          learnedChatKnowledgeBlock: chatMemoryCtx.learnedKnowledgeBlock,
+          contactConversationMemoryBlock: chatMemoryCtx.contactMemoryBlock,
+          recentBotReplies: recentBotRepliesBody,
+          bypassedTemplate: bypassedTemplateForAi,
         });
         replyPreview = sanitizeExamDurationFromReply(aiRes.answer);
         modelUsed = aiRes.modelUsed;
+        thinkingMode = aiRes.thinkingMode;
+        thinkingReason = aiRes.thinkingReason;
+        aiStatusTag = aiRes.aiStatusTag;
       } catch {
+        aiFailed = true;
         const matchedSummary = matchedSyncedParticipant
           ? `• *Nama*: ${matchedSyncedParticipant.namaSiswa} (${matchedSyncedParticipant.jenjangKelas})\n• *Token / ID*: *${matchedSyncedParticipant.idPeserta}*\n• *Status*: ${matchedSyncedParticipant.statusPendaftaran} · ${matchedSyncedParticipant.statusSimulasi}`
           : null;
@@ -1118,10 +1626,46 @@ app.post('/api/bot/workflow/test', async (req, res) => {
           senderName: 'Bunda/Ayah',
           portalUrl: config.registrationPortalUrl || 'https://ujiancbt.ai.studio/',
           matchedParticipantSummary: matchedSummary,
+          isUnregisteredLead,
+          isNewLead,
+          personaName,
+          recentBotReplies: recentBotRepliesBody,
+          syncedScheduleBlock: syncedSched.hasSyncedDates ? syncedSched.formattedBlock : undefined,
         });
         modelUsed = 'Respon Cepat Solutif Tervalidasi CBT OSN';
       }
     }
+
+    replyPreview = deBotifyWhatsAppReply(
+      ensureViaPersonaFormatting(replyPreview, {
+        isNewLead,
+        personaName,
+        seed: `${jidOrPhone}:${text}`,
+      }),
+      personaName,
+    );
+
+    const attentionFlag = !isGroup
+      ? assessChatAttentionFlag({
+          inboundText: text,
+          hasImage,
+          aiStatusTag,
+          aiFailed,
+        })
+      : null;
+
+    const recentBotForGuard = Array.isArray(body.recentBotReplies)
+      ? body.recentBotReplies
+          .filter((x: unknown): x is string => typeof x === 'string')
+          .map((t: string) => ({ text: t, timestampMs: Date.now() - 10_000 }))
+      : [];
+    const duplicateGuard = evaluateOutboundDuplicateGuard({
+      candidateText: replyPreview,
+      recentBotReplies: recentBotForGuard,
+      nowMs: Date.now(),
+      minBurstGapMs: 0,
+      similarityThreshold: 0.74,
+    });
 
     res.json({
       allowed: true,
@@ -1129,8 +1673,16 @@ app.post('/api/bot/workflow/test', async (req, res) => {
       matchedRule: rule,
       replyPreview,
       modelUsed,
+      thinkingMode,
+      thinkingReason,
+      attentionFlag,
+      duplicateGuard,
+      syncedSchedule: syncedSched,
       handoffTriggered: Boolean(match.handoffTriggered),
       outsideHoursTriggered: Boolean(match.outsideHoursTriggered),
+      isUnregisteredLead,
+      manualRegistrationDetected: Boolean(manualReg?.isManualRegistration),
+      autoLabels: updatedAutoLabels,
       participantState: tracked.state,
       crossCheckedLive: crossCheckMeta.crossCheckedLive,
       crossCheckSource: crossCheckMeta.sourceUrl,
@@ -1143,7 +1695,165 @@ app.post('/api/bot/workflow/test', async (req, res) => {
   }
 });
 
-// --- Chat & Message Controls: Delete Chat, Archive Chat, Pin Chat/Message (Max 5) ---
+app.get('/api/bot/workflow/lead-followups', (_req, res) => {
+  const bridge = getExternalBridgeSnapshot();
+  const snapshot = syncLeadFollowUpsWithCbtDb(bridge.participants);
+  res.json({ snapshot });
+});
+
+app.post('/api/bot/workflow/lead-followups/action', (req, res) => {
+  try {
+    const jid = String(req.body?.jid ?? '').trim();
+    const action = String(req.body?.action ?? '').trim();
+    if (!jid) {
+      res.status(400).json({ error: 'JID kontak lead wajib diisi.' });
+      return;
+    }
+    if (action === 'pause') {
+      res.json({ snapshot: togglePauseLeadFollowUp(jid, true) });
+      return;
+    }
+    if (action === 'resume') {
+      res.json({ snapshot: togglePauseLeadFollowUp(jid, false) });
+      return;
+    }
+    if (action === 'remove') {
+      res.json({ snapshot: removeLeadFollowUpRecord(jid) });
+      return;
+    }
+    res.status(400).json({ error: 'Aksi follow-up tidak dikenal.' });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal memperbarui status follow-up lead.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+// --- Stage Reminder Follow-Up Buttons, Auto-Save Contacts (Format Resmi), Auto Confirmation & Belum Simulasi ---
+
+app.get('/api/bot/contacts/saved', (_req, res) => {
+  const bridge = getExternalBridgeSnapshot();
+  syncSavedContactsAndRegisteredAutomation(bridge.participants);
+  res.json({ snapshot: getLiveSavedOsnContactsSnapshot() });
+});
+
+app.post('/api/bot/contacts/sync-now', async (_req, res) => {
+  try {
+    const snapshot = await syncFormattedContactsToWhatsAppNow(40);
+    res.json({ snapshot });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal menyinkronkan kontak terformat.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+app.get('/api/bot/contacts/export.vcf', (_req, res) => {
+  const bridge = getExternalBridgeSnapshot();
+  syncSavedContactsAndRegisteredAutomation(bridge.participants);
+  const snapshot = getLiveSavedOsnContactsSnapshot();
+  const vcf = buildOsnContactsVcf(snapshot.contacts);
+  res.setHeader('Content-Type', 'text/vcard; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    'attachment; filename="kontak-peserta-osn-terformat.vcf"',
+  );
+  res.send(vcf);
+});
+
+app.get('/api/bot/workflow/registered-automation', (_req, res) => {
+  const bridge = getExternalBridgeSnapshot();
+  syncSavedContactsAndRegisteredAutomation(bridge.participants);
+  res.json({
+    snapshot: getRegisteredAutomationSnapshot(),
+    contactsSnapshot: getLiveSavedOsnContactsSnapshot(),
+  });
+});
+
+app.post('/api/bot/workflow/registered-automation/action', async (req, res) => {
+  try {
+    const action = String(req.body?.action ?? '').trim();
+    const key = String(req.body?.key ?? '').trim();
+
+    if (action === 'run-now') {
+      const result = await runRegisteredAutomationCycleNow();
+      res.json({
+        snapshot: result.automationSnapshot,
+        contactsSnapshot: result.contactsSnapshot,
+      });
+      return;
+    }
+
+    if (!key) {
+      res.status(400).json({ error: 'Kunci peserta wajib diisi.' });
+      return;
+    }
+
+    if (action === 'confirm-one') {
+      const snapshot = await confirmRegisteredParticipantNow(key);
+      res.json({ snapshot, contactsSnapshot: getLiveSavedOsnContactsSnapshot() });
+      return;
+    }
+
+    if (action === 'pause-simulasi') {
+      const snapshot = togglePauseRegisteredSimulasiFollowUp(key, true);
+      res.json({ snapshot, contactsSnapshot: getLiveSavedOsnContactsSnapshot() });
+      return;
+    }
+
+    if (action === 'resume-simulasi') {
+      const snapshot = togglePauseRegisteredSimulasiFollowUp(key, false);
+      res.json({ snapshot, contactsSnapshot: getLiveSavedOsnContactsSnapshot() });
+      return;
+    }
+
+    res.status(400).json({ error: 'Aksi otomatisasi peserta tidak dikenal.' });
+  } catch (error: unknown) {
+    const msg =
+      error instanceof Error ? error.message : 'Gagal menjalankan aksi otomatisasi peserta.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.post('/api/bot/workflow/stage-followup', async (req, res) => {
+  try {
+    const rawStage = String(req.body?.stage ?? '').trim().toLowerCase();
+    const stage: StageReminderRound | null =
+      rawStage === 'simulasi' || rawStage === 'penyisihan' || rawStage === 'final'
+        ? rawStage
+        : null;
+    if (!stage) {
+      res.status(400).json({ error: 'Tahap pengingat harus simulasi, penyisihan, atau final.' });
+      return;
+    }
+    const dryRun = Boolean(req.body?.dryRun);
+    const result = await dispatchStageReminderFollowup({
+      stage,
+      dryRun,
+      sessionId: extractRequestedSessionId(req),
+    });
+    res.json({ result });
+  } catch (error: unknown) {
+    const msg =
+      error instanceof Error ? error.message : 'Gagal memproses pengingat tahap OSN.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+// --- Chat & Message Controls: Read, Delete Chat, Archive Chat, Pin Chat/Message (Max 5) ---
+app.post('/api/bot/wa-chats/read', async (req, res) => {
+  try {
+    const jid = String(req.body?.jid ?? '').trim();
+    if (!jid) {
+      res.status(400).json({ error: 'JID chat wajib diisi.' });
+      return;
+    }
+    const realWa = await markRealWaChatRead(jid, extractRequestedSessionId(req));
+    res.json({ realWa });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal menandai chat terbaca.';
+    res.status(400).json({ error: msg });
+  }
+});
+
 app.post('/api/bot/wa-chats/pin', async (req, res) => {
   try {
     const jid = String(req.body?.jid ?? '').trim();
@@ -1152,10 +1862,49 @@ app.post('/api/bot/wa-chats/pin', async (req, res) => {
       res.status(400).json({ error: 'JID chat wajib diisi.' });
       return;
     }
-    const realWa = await togglePinRealWaChat(jid, pinned);
+    const realWa = await togglePinRealWaChat(jid, pinned, extractRequestedSessionId(req));
     res.json({ realWa });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Gagal menyematkan chat WhatsApp.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.post('/api/bot/wa-chats/flag', (req, res) => {
+  try {
+    const jid = String(req.body?.jid ?? '').trim();
+    const rawColor = String(req.body?.color ?? 'none').trim().toLowerCase();
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    if (!jid) {
+      res.status(400).json({ error: 'JID chat wajib diisi.' });
+      return;
+    }
+    const flagPayload =
+      rawColor === 'yellow' || rawColor === 'red'
+        ? { color: rawColor as 'yellow' | 'red', reason }
+        : null;
+    const realWa = setRealWaChatFlag(jid, flagPayload, extractRequestedSessionId(req));
+    res.json({ realWa });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal memperbarui tanda perhatian chat.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.post('/api/bot/wa-chats/reply-unanswered', async (req, res) => {
+  try {
+    const dryRun = Boolean(req.body?.dryRun ?? false);
+    const maxChatsRaw = Number(req.body?.maxChats ?? 5);
+    const maxChats = Number.isFinite(maxChatsRaw) ? Math.max(1, Math.min(12, maxChatsRaw)) : 5;
+    const result = await sweepUnansweredChatsNow({
+      sessionId: extractRequestedSessionId(req),
+      maxChats,
+      dryRun,
+    });
+    res.json(result);
+  } catch (error: unknown) {
+    const msg =
+      error instanceof Error ? error.message : 'Gagal memproses chat yang belum dibalas.';
     res.status(400).json({ error: msg });
   }
 });
@@ -1168,7 +1917,7 @@ app.post('/api/bot/wa-chats/archive', async (req, res) => {
       res.status(400).json({ error: 'JID chat wajib diisi.' });
       return;
     }
-    const realWa = await toggleArchiveRealWaChat(jid, archived);
+    const realWa = await toggleArchiveRealWaChat(jid, archived, extractRequestedSessionId(req));
     res.json({ realWa });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Gagal mengarsipkan chat WhatsApp.';
@@ -1183,7 +1932,7 @@ app.post('/api/bot/wa-chats/delete', async (req, res) => {
       res.status(400).json({ error: 'JID chat wajib diisi.' });
       return;
     }
-    const realWa = await deleteRealWaChat(jid);
+    const realWa = await deleteRealWaChat(jid, extractRequestedSessionId(req));
     res.json({ deleted: true, jid, realWa });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Gagal menghapus chat WhatsApp.';
@@ -1198,7 +1947,7 @@ app.delete('/api/bot/wa-chats/:jid', async (req, res) => {
       res.status(400).json({ error: 'JID chat wajib diisi.' });
       return;
     }
-    const realWa = await deleteRealWaChat(jid);
+    const realWa = await deleteRealWaChat(jid, extractRequestedSessionId(req));
     res.json({ deleted: true, jid, realWa });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Gagal menghapus chat WhatsApp.';
@@ -1215,7 +1964,7 @@ app.post('/api/bot/wa-messages/pin', (req, res) => {
       res.status(400).json({ error: 'JID chat dan ID pesan wajib diisi.' });
       return;
     }
-    const realWa = togglePinRealWaMessage(jid, messageId, pinned);
+    const realWa = togglePinRealWaMessage(jid, messageId, pinned, extractRequestedSessionId(req));
     res.json({ realWa });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Gagal menyematkan pesan WhatsApp.';
@@ -1235,6 +1984,37 @@ app.post('/api/bot/sim-chats/pin', (req, res) => {
     res.json({ simChatMeta });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Gagal menyematkan chat simulasi.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.post('/api/bot/sim-chats/flag', (req, res) => {
+  try {
+    const phoneNumber = String(req.body?.phoneNumber ?? '').trim();
+    const rawColor = String(req.body?.color ?? 'none').trim().toLowerCase();
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    if (!phoneNumber) {
+      res.status(400).json({ error: 'Nomor chat wajib diisi.' });
+      return;
+    }
+    const flagPayload =
+      rawColor === 'yellow' || rawColor === 'red'
+        ? {
+            color: rawColor as 'yellow' | 'red',
+            reason:
+              reason ||
+              (rawColor === 'red'
+                ? 'Ditandai merah secara manual oleh admin'
+                : 'Ditandai kuning secara manual oleh admin'),
+            detectedAt: new Date().toISOString(),
+            source: 'manual' as const,
+          }
+        : null;
+    const simChatMeta = setSimChatAttentionFlag(phoneNumber, flagPayload);
+    res.json({ simChatMeta });
+  } catch (error: unknown) {
+    const msg =
+      error instanceof Error ? error.message : 'Gagal memperbarui tanda perhatian chat simulasi.';
     res.status(400).json({ error: msg });
   }
 });
@@ -1889,7 +2669,25 @@ app.get('/api/external-app/bridge', (_req, res) => {
 app.get('/api/external-app/export', async (_req, res) => {
   try {
     const payload = await getUnifiedExternalExportPayload();
-    res.json(payload);
+    const waState = getRealWaState();
+    const masterBundle = await buildMasterCbtExportBundle(waState.messagesByJid);
+    res.json({
+      ...payload,
+      registeredParticipants: masterBundle.registeredParticipants,
+      manualWaRegistrations: masterBundle.manualWaRegistrations,
+      savedFormattedContacts: masterBundle.savedFormattedContacts,
+      examResults: masterBundle.examResults,
+      chatHistoryNotes: masterBundle.chatHistoryNotes,
+      chatLearningSummary: {
+        totalMessagesAnalyzed: masterBundle.chatLearning.totalMessagesAnalyzed,
+        totalContactsAnalyzed: masterBundle.chatLearning.totalContactsAnalyzed,
+        topTopics: masterBundle.chatLearning.topTopics,
+        learnedAt: masterBundle.chatLearning.learnedAt,
+      },
+      exportSummary: masterBundle.summary,
+      pdfExportUrl: '/api/bot/cbt-export/pdf',
+      staticPdfUrl: '/assets/exports/Rekap_Super_Detail_OSN_2026_Dashboard_CBT.pdf',
+    });
   } catch (error: unknown) {
     const msg =
       error instanceof Error ? error.message : 'Gagal mengekspor data sinkronisasi OSN.';
@@ -2045,6 +2843,7 @@ app.patch('/api/external-app/config', async (req, res) => {
 app.post('/api/external-app/sync-now', async (_req, res) => {
   try {
     const snapshot = await syncFromExternalAppNow();
+    syncLeadFollowUpsWithCbtDb(snapshot.participants);
     res.json({ snapshot });
   } catch (error: unknown) {
     const msg =
@@ -2126,6 +2925,7 @@ app.post('/api/external-app/participants', (req, res) => {
       lastSyncCount: parsed.participants.length + parsed.infoItems.length,
       lastSyncMessage: `${parsed.participants.length} data peserta & ${parsed.infoItems.length} info disimpan ke database sinkron.`,
     });
+    syncLeadFollowUpsWithCbtDb(snapshot.participants);
 
     res.status(201).json({
       importedParticipants: parsed.participants.length,
@@ -2493,9 +3293,9 @@ app.post('/api/bot/automation/schedules/delete-bulk', (req, res) => {
 
 // --- Broadcast Pesan API ---
 
-app.get('/api/bot/broadcasts', async (_req, res) => {
+app.get('/api/bot/broadcasts', async (req, res) => {
   try {
-    const groups = await getJoinedWaGroupsWithMembers();
+    const groups = await getJoinedWaGroupsWithMembers(undefined, { secondaryOnly: true });
     res.json({ snapshot: getBroadcastSnapshot(groups) });
   } catch {
     res.json({ snapshot: getBroadcastSnapshot([]) });
@@ -2535,6 +3335,27 @@ app.delete('/api/bot/broadcasts/templates/:id', (req, res) => {
 app.post('/api/bot/broadcasts/send', async (req, res) => {
   try {
     const body = req.body ?? {};
+    const requestedSenderIds: string[] | undefined = Array.isArray(body.senderSessionIds)
+      ? body.senderSessionIds.map((id: unknown) => String(id).trim()).filter(Boolean)
+      : typeof body.sessionId === 'string' && body.sessionId.trim()
+        ? [body.sessionId.trim()]
+        : undefined;
+
+    // Enforce strict policy: Broadcast ONLY via Akun ke-2 & Akun ke-3 (NEVER Akun Utama)
+    const senderPool = resolveLiveBroadcastSenderPool(requestedSenderIds);
+    if (!senderPool.ok || senderPool.senderSessions.length === 0) {
+      res.status(400).json({
+        error:
+          senderPool.error ||
+          'Broadcast hanya diperbolehkan memakai Akun ke-2 dan Akun ke-3 (Akun Utama dilindungi).',
+        primaryBlocked: senderPool.primaryBlocked,
+      });
+      return;
+    }
+
+    const allowedSenderIds = senderPool.senderSessions.map((s) => s.id);
+    const senderSummary = formatBroadcastSenderSummary(senderPool.senderSessions);
+
     const targetMode: BroadcastTargetMode =
       body.targetMode === 'grup_komunitas' ? 'grup_komunitas' : 'kontak';
     const messageTemplate = String(body.messageTemplate ?? '').trim();
@@ -2564,7 +3385,10 @@ app.post('/api/bot/broadcasts/send', async (req, res) => {
       const groupJids = Array.isArray(body.groupCommunityJids)
         ? body.groupCommunityJids.map((g: unknown) => String(g).trim()).filter(Boolean)
         : [];
-      const groups = await getJoinedWaGroupsWithMembers();
+      const groups = await getJoinedWaGroupsWithMembers(undefined, {
+        secondaryOnly: true,
+        sessionIds: allowedSenderIds,
+      });
       for (const gj of groupJids) {
         const found = groups.find((g) => g.jid === gj);
         targetsMap.set(gj, { target: gj, label: found?.name || gj });
@@ -2587,7 +3411,10 @@ app.post('/api/bot/broadcasts/send', async (req, res) => {
       }
       // 3. Anggota grup satu per satu
       if (typeof body.selectedGroupJid === 'string' && body.selectedGroupJid.trim()) {
-        const groups = await getJoinedWaGroupsWithMembers();
+        const groups = await getJoinedWaGroupsWithMembers(undefined, {
+          secondaryOnly: true,
+          sessionIds: allowedSenderIds,
+        });
         const group = groups.find((g) => g.jid === body.selectedGroupJid.trim());
         if (group) {
           for (const member of group.members) {
@@ -2640,18 +3467,26 @@ app.post('/api/bot/broadcasts/send', async (req, res) => {
       includeVoiceNote,
       voiceAudioName: typeof body.voiceAudioName === 'string' ? body.voiceAudioName : null,
       voiceAudioMime: voiceAudioMime ?? null,
-      minIntervalSeconds: Number(body.minIntervalSeconds ?? 6),
-      maxIntervalSeconds: Number(body.maxIntervalSeconds ?? 10),
+      minIntervalSeconds: Number(body.minIntervalSeconds ?? 15),
+      maxIntervalSeconds: Number(body.maxIntervalSeconds ?? 42),
+      senderSessionIds: allowedSenderIds,
+      senderSummary,
       targets,
     });
 
-    void startBroadcastExecutionLoop(job.id, {
-      attachmentDataUrl: attachment?.dataUrl,
-      voiceAudioDataUrl,
-      voiceAudioMime,
-    });
+    void startBroadcastExecutionLoop(
+      job.id,
+      {
+        attachmentDataUrl: attachment?.dataUrl,
+        voiceAudioDataUrl,
+        voiceAudioMime,
+      },
+      allowedSenderIds,
+    );
 
-    const groups = await getJoinedWaGroupsWithMembers().catch(() => []);
+    const groups = await getJoinedWaGroupsWithMembers(undefined, {
+      secondaryOnly: true,
+    }).catch(() => []);
     res.status(201).json({ job, snapshot: getBroadcastSnapshot(groups) });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Gagal memulai broadcast pesan.';
@@ -2661,16 +3496,550 @@ app.post('/api/bot/broadcasts/send', async (req, res) => {
 
 app.post('/api/bot/broadcasts/jobs/:id/stop', async (req, res) => {
   const id = String(req.params['id'] ?? '').trim();
-  const groups = await getJoinedWaGroupsWithMembers().catch(() => []);
+  const groups = await getJoinedWaGroupsWithMembers(undefined, { secondaryOnly: true }).catch(
+    () => [],
+  );
   const snapshot = stopBroadcastJob(id);
   res.json({ snapshot: { ...snapshot, groups } });
 });
 
 app.delete('/api/bot/broadcasts/jobs/:id', async (req, res) => {
   const id = String(req.params['id'] ?? '').trim();
-  const groups = await getJoinedWaGroupsWithMembers().catch(() => []);
+  const groups = await getJoinedWaGroupsWithMembers(undefined, { secondaryOnly: true }).catch(
+    () => [],
+  );
   const snapshot = deleteBroadcastJob(id);
   res.json({ snapshot: { ...snapshot, groups } });
+});
+
+// --- API Follow-Up Lead Lama (Database Peserta Sebelumnya) ---
+
+app.get('/api/legacy-followup', (_req, res) => {
+  res.json(getLiveLegacyFollowUpSnapshot());
+});
+
+app.patch('/api/legacy-followup/config', (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const snap = updateLegacyFollowUpConfig(
+      {
+        ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+        ...(body.dailyLimit !== undefined ? { dailyLimit: Number(body.dailyLimit) } : {}),
+        ...(body.minDelaySeconds !== undefined
+          ? { minDelaySeconds: Number(body.minDelaySeconds) }
+          : {}),
+        ...(body.maxDelaySeconds !== undefined
+          ? { maxDelaySeconds: Number(body.maxDelaySeconds) }
+          : {}),
+        ...(typeof body.activeHoursStart === 'string'
+          ? { activeHoursStart: body.activeHoursStart }
+          : {}),
+        ...(typeof body.activeHoursEnd === 'string' ? { activeHoursEnd: body.activeHoursEnd } : {}),
+        ...(typeof body.respectActiveHours === 'boolean'
+          ? { respectActiveHours: body.respectActiveHours }
+          : {}),
+        ...(body.restAfterCount !== undefined
+          ? { restAfterCount: Number(body.restAfterCount) }
+          : {}),
+        ...(body.restMinutes !== undefined ? { restMinutes: Number(body.restMinutes) } : {}),
+        ...(typeof body.useAiUniqueRewrite === 'boolean'
+          ? { useAiUniqueRewrite: body.useAiUniqueRewrite }
+          : {}),
+        ...(typeof body.requirePromoImage === 'boolean'
+          ? { requirePromoImage: body.requirePromoImage }
+          : {}),
+        ...(typeof body.seasonLabel === 'string' ? { seasonLabel: body.seasonLabel } : {}),
+      },
+      isWaSocketReadyForWarm(),
+    );
+    res.json(snap);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal memperbarui pengaturan follow-up.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.post('/api/legacy-followup/toggle', (req, res) => {
+  try {
+    const enabled = Boolean(req.body?.enabled);
+    const snap = updateLegacyFollowUpConfig({ enabled }, isWaSocketReadyForWarm());
+    res.json(snap);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal mengubah status follow-up.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.post('/api/legacy-followup/images', (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const list: { name: string; mimeType: string; dataUrl: string }[] = Array.isArray(body.images)
+      ? body.images
+      : body.dataUrl
+        ? [
+            {
+              name: String(body.name ?? 'Promo OSN'),
+              mimeType: String(body.mimeType ?? 'image/jpeg'),
+              dataUrl: String(body.dataUrl),
+            },
+          ]
+        : [];
+    if (list.length === 0) {
+      res.status(400).json({ error: 'Unggah minimal satu gambar promosi yang valid.' });
+      return;
+    }
+    const snap = addLegacyFollowUpImages(list, isWaSocketReadyForWarm());
+    res.status(201).json(snap);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal menyimpan gambar promosi.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.post('/api/legacy-followup/images/:id/toggle', (req, res) => {
+  try {
+    const id = String(req.params['id'] ?? '').trim();
+    const snap = toggleLegacyFollowUpImage(id, isWaSocketReadyForWarm());
+    res.json(snap);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal mengubah status gambar.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.delete('/api/legacy-followup/images/:id', (req, res) => {
+  try {
+    const id = String(req.params['id'] ?? '').trim();
+    const snap = deleteLegacyFollowUpImage(id, isWaSocketReadyForWarm());
+    res.json(snap);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal menghapus gambar promosi.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.post('/api/legacy-followup/sync-contacts', async (req, res) => {
+  try {
+    const maxBatch = Math.max(1, Math.min(50, Number(req.body?.maxBatch ?? 25)));
+    const result = await syncLegacyContactsToWhatsAppBatch(maxBatch);
+    res.json(result);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal sinkronisasi kontak FU OSN DATA.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+app.post('/api/legacy-followup/preview', async (req, res) => {
+  try {
+    const contactId = typeof req.body?.contactId === 'string' ? req.body.contactId : undefined;
+    const variationOffset = Number(req.body?.variationOffset ?? 0);
+    const preview = await previewLegacyFollowUpMessage(contactId, variationOffset);
+    res.json(preview);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal membuat pratinjau pesan unik.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+app.post('/api/legacy-followup/contacts/:id/status', (req, res) => {
+  try {
+    const id = String(req.params['id'] ?? '').trim();
+    const status = String(req.body?.status ?? 'pending') as LegacyFollowUpStatus;
+    const allowed: LegacyFollowUpStatus[] = [
+      'pending',
+      'sent',
+      'registered',
+      'complaint_admin',
+      'paused',
+      'skipped',
+      'failed',
+    ];
+    if (!allowed.includes(status)) {
+      res.status(400).json({ error: 'Status kontak tidak valid.' });
+      return;
+    }
+    const snap = updateLegacyFollowUpContactStatus(id, status, isWaSocketReadyForWarm());
+    res.json(snap);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal mengubah status kontak.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.post('/api/legacy-followup/import', async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const fileName = String(body.fileName ?? '').toLowerCase();
+    const dataBase64 = typeof body.dataBase64 === 'string' ? body.dataBase64 : '';
+    const rawRows: RawLegacyParticipantInput[] = [];
+
+    if (Array.isArray(body.rows)) {
+      for (const r of body.rows) {
+        if (r && typeof r === 'object') rawRows.push(r as RawLegacyParticipantInput);
+      }
+    } else if (dataBase64) {
+      const cleanB64 = dataBase64.includes(',') ? dataBase64.split(',')[1] || '' : dataBase64;
+      const buf = Buffer.from(cleanB64, 'base64');
+
+      if (fileName.endsWith('.pdf')) {
+        let extractedText = '';
+        try {
+          const pdfMod = (await import('pdf-parse')) as unknown as {
+            PDFParse?: new (opts: { data: Buffer }) => {
+              getText: () => Promise<{ text?: string }>;
+              destroy?: () => Promise<void>;
+            };
+          };
+          if (pdfMod.PDFParse) {
+            const parser = new pdfMod.PDFParse({ data: buf });
+            const textRes = await parser.getText();
+            if (parser.destroy) await parser.destroy();
+            extractedText = textRes.text || '';
+          }
+        } catch {
+          extractedText = buf.toString('latin1');
+        }
+        const lines = extractedText.split(/\r?\n/);
+        for (const line of lines) {
+          const phones = line.match(/(?:\+?62|0)8[\d\s-]{7,15}/g);
+          if (!phones) continue;
+          for (const ph of phones) {
+            rawRows.push({
+              phone: ph,
+              namaAnak: line.replace(ph, '').trim().slice(0, 48) || 'Ananda',
+            });
+          }
+        }
+      } else if (fileName.endsWith('.xlsx') || fileName.endsWith('.xls')) {
+        const wb = XLSX.read(buf, { type: 'buffer' });
+        const sheetName = wb.SheetNames[0];
+        if (sheetName) {
+          const sheet = wb.Sheets[sheetName];
+          const records = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+          for (const rec of records) {
+            const entries = Object.entries(rec).map(([k, v]) => [k.toLowerCase(), String(v ?? '').trim()] as const);
+            const pick = (keys: string[]) =>
+              entries.find(([k]) => keys.some((needle) => k.includes(needle)))?.[1] || '';
+            const phone = pick(['wa', 'whatsapp', 'hp', 'telp', 'telepon', 'nomor', 'phone']);
+            if (!phone) continue;
+            rawRows.push({
+              phone,
+              namaAnak: pick(['anak', 'siswa', 'peserta', 'nama lengkap']) || pick(['nama']),
+              namaWali: pick(['wali', 'orang tua', 'bunda', 'ayah']),
+              sekolah: pick(['sekolah', 'asal']),
+              alamat: pick(['alamat', 'domisili']),
+              kota: pick(['kota', 'kabupaten']),
+              mapel: pick(['mapel', 'bidang', 'pelajaran']),
+              kategori: pick(['kategori', 'kelas', 'jenjang']),
+            });
+          }
+        }
+      } else {
+        const text = buf.toString('utf8');
+        for (const line of text.split(/\r?\n/)) {
+          const parts = line.split(/[,;\t]+/).map((p) => p.trim());
+          const phonePart = parts.find((p) => /(?:\+?62|0)8\d{7,}/.test(p.replace(/[\s-]/g, '')));
+          if (!phonePart) continue;
+          rawRows.push({
+            phone: phonePart,
+            namaAnak: parts.find((p) => p !== phonePart && p.length > 2) || 'Ananda',
+          });
+        }
+      }
+    } else if (typeof body.rawText === 'string' && body.rawText.trim()) {
+      for (const ph of parseBroadcastPhoneListCsv(body.rawText)) {
+        rawRows.push({ phone: ph });
+      }
+    }
+
+    if (rawRows.length === 0) {
+      res.status(400).json({ error: 'Tidak ada nomor WhatsApp valid (628/08) yang terbaca dari file/input.' });
+      return;
+    }
+
+    const result = importLegacyFollowUpRows(rawRows, isWaSocketReadyForWarm());
+    res.status(201).json(result);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal mengimpor database peserta lama.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+// --- API List Data Pendaftaran Manual WA + Export Excel (.xlsx) & PDF (.pdf) ---
+
+app.get('/api/manual-registrations', (_req, res) => {
+  res.json(getManualWaRegistrationsSnapshot());
+});
+
+app.post('/api/manual-registrations', (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const namaAnak = String(body.namaAnak ?? '').trim();
+    const phoneNumber = String(body.phoneNumber ?? body.displayPhone ?? '').trim();
+    if (!namaAnak || !phoneNumber) {
+      res.status(400).json({ error: 'Nama Anak dan Nomor WhatsApp wajib diisi.' });
+      return;
+    }
+    const record = upsertManualWaRegistration({
+      namaAnak,
+      namaWali: String(body.namaWali ?? 'Ayah/Bunda'),
+      phoneNumber,
+      sekolah: String(body.sekolah ?? '-'),
+      jenjangKelas: String(body.jenjangKelas ?? '-'),
+      mapel: String(body.mapel ?? 'OSN'),
+      alamat: String(body.alamat ?? '-'),
+      status: (body.status as ManualWaRegistrationStatus) || 'baru',
+      catatan: typeof body.catatan === 'string' ? body.catatan : '',
+      source: 'manual_input',
+    });
+    res.status(201).json({ record, snapshot: getManualWaRegistrationsSnapshot() });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal menambahkan data pendaftaran manual WA.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.patch('/api/manual-registrations/:id', (req, res) => {
+  try {
+    const id = String(req.params['id'] ?? '').trim();
+    const body = req.body ?? {};
+    const record = updateManualWaRegistration(id, {
+      ...(body.namaAnak !== undefined ? { namaAnak: String(body.namaAnak) } : {}),
+      ...(body.namaWali !== undefined ? { namaWali: String(body.namaWali) } : {}),
+      ...(body.displayPhone !== undefined || body.phoneNumber !== undefined
+        ? { displayPhone: String(body.displayPhone ?? body.phoneNumber) }
+        : {}),
+      ...(body.sekolah !== undefined ? { sekolah: String(body.sekolah) } : {}),
+      ...(body.jenjangKelas !== undefined ? { jenjangKelas: String(body.jenjangKelas) } : {}),
+      ...(body.mapel !== undefined ? { mapel: String(body.mapel) } : {}),
+      ...(body.alamat !== undefined ? { alamat: String(body.alamat) } : {}),
+      ...(body.status !== undefined ? { status: body.status as ManualWaRegistrationStatus } : {}),
+      ...(body.catatan !== undefined ? { catatan: String(body.catatan) } : {}),
+    });
+    res.json({ record, snapshot: getManualWaRegistrationsSnapshot() });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal memperbarui data pendaftaran manual.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.delete('/api/manual-registrations/:id', (req, res) => {
+  try {
+    const id = String(req.params['id'] ?? '').trim();
+    const snapshot = deleteManualWaRegistration(id);
+    res.json({ snapshot });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal menghapus data pendaftaran manual.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.get('/api/manual-registrations/export.xlsx', (_req, res) => {
+  try {
+    const snap = getManualWaRegistrationsSnapshot();
+    const rows = snap.records.map((r, idx) => ({
+      No: idx + 1,
+      'Tanggal Daftar': new Date(r.registeredAt).toLocaleString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+      }),
+      'Nama Anak': r.namaAnak,
+      'Nama Wali': r.namaWali,
+      'No. WhatsApp': r.displayPhone,
+      'Asal Sekolah': r.sekolah,
+      'Jenjang / Kelas': r.jenjangKelas,
+      'Bidang / Mapel': r.mapel,
+      'Alamat / Domisili': r.alamat,
+      Status:
+        r.status === 'terdaftar_cbt'
+          ? 'Terdaftar CBT'
+          : r.status === 'diproses'
+            ? 'Diproses'
+            : 'Baru Masuk',
+      Sumber: r.source === 'wa_auto' ? 'Otomatis WA' : 'Input Admin',
+      Catatan: r.catatan || '-',
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(
+      rows.length > 0
+        ? rows
+        : [
+            {
+              No: '',
+              'Tanggal Daftar': '',
+              'Nama Anak': 'Belum ada data pendaftaran manual WA',
+              'Nama Wali': '',
+              'No. WhatsApp': '',
+              'Asal Sekolah': '',
+              'Jenjang / Kelas': '',
+              'Bidang / Mapel': '',
+              'Alamat / Domisili': '',
+              Status: '',
+              Sumber: '',
+              Catatan: '',
+            },
+          ],
+    );
+    ws['!cols'] = [
+      { wch: 5 },
+      { wch: 20 },
+      { wch: 26 },
+      { wch: 22 },
+      { wch: 18 },
+      { wch: 24 },
+      { wch: 16 },
+      { wch: 20 },
+      { wch: 28 },
+      { wch: 15 },
+      { wch: 14 },
+      { wch: 26 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Daftar Manual WA');
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="daftar-manual-wa-osn-2026.xlsx"',
+    );
+    res.send(buffer);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal mengekspor Excel.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+app.get('/api/manual-registrations/export.pdf', (_req, res) => {
+  try {
+    const snap = getManualWaRegistrationsSnapshot();
+    const pdfBytes = buildManualRegistrationsPdfBytes({
+      records: snap.records,
+      totalCount: snap.totalCount,
+      baruCount: snap.baruCount,
+      diprosesCount: snap.diprosesCount,
+      terdaftarCount: snap.terdaftarCount,
+      printedAtLabel: new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }),
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="daftar-manual-wa-osn-2026.pdf"',
+    );
+    res.send(Buffer.from(pdfBytes));
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Gagal mengekspor PDF.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+// --- Master Export PDF Super Detail, Handover Dashboard Login CBT OSN & Pembelajaran Riwayat Obrolan CS AI ---
+
+app.get('/api/bot/cbt-export/bundle', async (_req, res) => {
+  try {
+    const waState = getRealWaState();
+    const bundle = await buildMasterCbtExportBundle(waState.messagesByJid);
+    res.json({
+      bundle,
+      pdfUrl: '/api/bot/cbt-export/pdf',
+      staticPdfUrl: '/assets/exports/Rekap_Super_Detail_OSN_2026_Dashboard_CBT.pdf',
+    });
+  } catch (error: unknown) {
+    const msg =
+      error instanceof Error ? error.message : 'Gagal menyusun bundel export Dashboard CBT OSN.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+app.get('/api/bot/cbt-export/pdf', async (_req, res) => {
+  try {
+    const waState = getRealWaState();
+    const bundle = await buildMasterCbtExportBundle(waState.messagesByJid);
+    const pdfBuffer = await generateCbtMasterExportPdfBuffer(bundle);
+    try {
+      saveStaticCbtExportPdfCopy(pdfBuffer);
+    } catch {
+      // ignore static disk mirror write errors in read-only runtimes
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="Rekap_Super_Detail_OSN_2026_Dashboard_CBT.pdf"',
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(pdfBuffer);
+  } catch (error: unknown) {
+    const msg =
+      error instanceof Error
+        ? error.message
+        : 'Gagal menghasilkan dokumen PDF super detail Dashboard CBT OSN.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+app.post('/api/bot/cbt-export/handover', async (_req, res) => {
+  try {
+    const waState = getRealWaState();
+    const bundle = await buildMasterCbtExportBundle(waState.messagesByJid);
+    let staticPdfUrl = '/assets/exports/Rekap_Super_Detail_OSN_2026_Dashboard_CBT.pdf';
+    try {
+      const pdfBuffer = await generateCbtMasterExportPdfBuffer(bundle);
+      const saved = saveStaticCbtExportPdfCopy(pdfBuffer);
+      staticPdfUrl = saved.relativePublicUrl;
+    } catch {
+      // continue handover even if static copy fails
+    }
+    const handover = await handoverAllDataToCbtOsnDashboard(bundle);
+    const refreshedBundle = await buildMasterCbtExportBundle(waState.messagesByJid);
+    res.json({
+      handover,
+      bundle: refreshedBundle,
+      summary: refreshedBundle.summary,
+      pdfUrl: '/api/bot/cbt-export/pdf',
+      staticPdfUrl,
+    });
+  } catch (error: unknown) {
+    const msg =
+      error instanceof Error
+        ? error.message
+        : 'Gagal menyerahkan data ke DASHBOARD LOGIN CBT OSN.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+app.get('/api/bot/chat-learning', async (_req, res) => {
+  try {
+    const cached = getChatHistoryLearningSnapshotCached();
+    if (cached.totalMessagesAnalyzed === 0) {
+      const waState = getRealWaState();
+      const fresh = await refreshChatHistoryLearningSnapshot(waState.messagesByJid);
+      res.json({ snapshot: fresh });
+      return;
+    }
+    res.json({ snapshot: cached });
+  } catch (error: unknown) {
+    const msg =
+      error instanceof Error
+        ? error.message
+        : 'Gagal memuat pengetahuan riwayat obrolan WA CS AI.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+app.post('/api/bot/chat-learning/refresh', async (_req, res) => {
+  try {
+    const waState = getRealWaState();
+    const snapshot = await refreshChatHistoryLearningSnapshot(waState.messagesByJid);
+    res.json({ snapshot });
+  } catch (error: unknown) {
+    const msg =
+      error instanceof Error
+        ? error.message
+        : 'Gagal mempelajari ulang seluruh riwayat obrolan WA CS AI.';
+    res.status(500).json({ error: msg });
+  }
 });
 
 /**
@@ -2702,6 +4071,7 @@ if (isMainModule(import.meta.url) || process.env['pm_id']) {
     if (error) {
       throw error;
     }
+    ensureBackgroundDaemonsStarted();
     console.log(`Node Express server listening on http://localhost:${port}`);
   });
 }

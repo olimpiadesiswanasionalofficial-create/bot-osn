@@ -272,6 +272,18 @@
             <app-broadcast-view />
           </div>
         </main>
+      } @else if (activeTab() === 'legacy-followup') {
+        <main class="flex-1 overflow-y-auto bg-[#F7F8FA] p-4 sm:p-6">
+          <div class="mx-auto w-full max-w-[1280px]">
+            <app-legacy-followup-view />
+          </div>
+        </main>
+      } @else if (activeTab() === 'manual-registrations') {
+        <main class="flex-1 overflow-y-auto bg-[#F7F8FA] p-4 sm:p-6">
+          <div class="mx-auto w-full max-w-[1280px]">
+            <app-manual-registrations-view />
+          </div>
+        </main>
       } @else if (activeTab() === 'workflow') {
         <main class="flex-1 overflow-y-auto bg-[#F7F8FA] p-4 sm:p-6">
           <div class="mx-auto w-full max-w-[1280px]">

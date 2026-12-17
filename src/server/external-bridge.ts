@@ -1,8 +1,14 @@
 import { parseExternalSyncPayload } from '../app/core/osn-logic';
-import type { ExternalDatabaseSnapshot } from '../app/core/osn-models';
+import type {
+  CbtHandoverPushResult,
+  CbtMasterHandoverBundle,
+  ExternalDatabaseSnapshot,
+} from '../app/core/osn-models';
 import {
   getExternalBridgeSnapshot,
   recomputeAllAutoLabels,
+  recordCbtHandoverPushResult,
+  syncSavedContactsAndRegisteredAutomation,
   updateExternalBridgeConfig,
   upsertSyncedInfoItems,
   upsertSyncedParticipants,
@@ -197,8 +203,24 @@ export async function syncFromExternalAppNow(opts?: {
       }
     }
 
+    // Explicitly sync live Olympiad dates from /api/schedules on https://ujiancbt.ai.studio/
+    const schedRes = await fetchJsonEndpoint(
+      rawBase,
+      ['/api/schedules', '/api/info'],
+      cfg.syncApiKey,
+      timeoutMs,
+    );
+    if (schedRes.ok && schedRes.data) {
+      const parsedSched = parseExternalSyncPayload(schedRes.data, cfg.targetAppId);
+      if (parsedSched.infoItems.length > 0) {
+        upsertSyncedInfoItems(parsedSched.infoItems, false);
+        totalInfoAdded += parsedSched.infoItems.length;
+      }
+    }
+
     const finalCount = totalParticipantsAdded + totalInfoAdded;
     recomputeAllAutoLabels();
+    syncSavedContactsAndRegisteredAutomation(getExternalBridgeSnapshot().participants);
     return updateExternalBridgeConfig({
       syncStatus: 'terhubung',
       lastSyncAt: new Date().toISOString(),
@@ -334,3 +356,100 @@ export function startExternalBridgeSyncLoop(): void {
     }
   }, 10_000);
 }
+
+export async function handoverAllDataToCbtOsnDashboard(
+  bundle: CbtMasterHandoverBundle,
+): Promise<CbtHandoverPushResult> {
+  const cfg = getExternalBridgeSnapshot().config;
+  const envBase = process.env['OSN_EXTERNAL_APP_URL'] || 'https://ujiancbt.ai.studio';
+  const rawBase = normalizeBaseUrl(cfg.apiBaseUrl || envBase) || 'https://ujiancbt.ai.studio';
+  const attemptedAt = new Date().toISOString();
+
+  const handoverPayload = {
+    sourceApp: 'wa-bot-osn',
+    sourceAppId: '57949ba7-42ed-4f68-a6a6-b5311e7d8fdc',
+    targetAppName: bundle.targetAppName,
+    targetAppId: bundle.targetAppId,
+    event: 'master_handover_participants_contacts_exams_chat_notes',
+    documentCode: bundle.documentCode,
+    generatedAt: bundle.generatedAt,
+    summary: bundle.summary,
+    // Dual-format keys for seamless ingestion by DASHBOARD LOGIN CBT OSN
+    participants: bundle.registeredParticipants,
+    registeredParticipants: bundle.registeredParticipants,
+    manualWaRegistrations: bundle.manualWaRegistrations,
+    savedFormattedContacts: bundle.savedFormattedContacts,
+    examResults: bundle.examResults,
+    results: bundle.examResults,
+    chatHistoryNotes: bundle.chatHistoryNotes,
+    chatLearning: bundle.chatLearning,
+  };
+
+  const candidatePaths = [
+    '/api/handover',
+    '/api/external-app/handover',
+    '/api/webhook/wa-bot',
+    '/api/webhook',
+  ];
+
+  let pushedLive = false;
+  let httpStatus = 0;
+  let usedEndpoint: string | null = null;
+  let lastError = 'Endpoint penerima handover belum merespons.';
+
+  if (!isStudioEditorUrl(rawBase) && (rawBase.startsWith('http://') || rawBase.startsWith('https://'))) {
+    const headers: Record<string, string> = {
+      ...buildHeaders(cfg.syncApiKey),
+      'Content-Type': 'application/json',
+    };
+    if (cfg.syncApiKey.trim()) {
+      headers['x-sync-token'] = cfg.syncApiKey.trim();
+    }
+
+    for (const path of candidatePaths) {
+      try {
+        const resp = await fetch(`${rawBase}${path}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(handoverPayload),
+          redirect: 'manual',
+          signal: AbortSignal.timeout(9000),
+        });
+        httpStatus = resp.status;
+        if (resp.ok) {
+          const text = await resp.text();
+          if (!text.trim().startsWith('<')) {
+            pushedLive = true;
+            usedEndpoint = `${rawBase}${path}`;
+            break;
+          }
+          lastError = `Endpoint ${path} mengembalikan halaman HTML, bukan JSON webhook.`;
+        } else {
+          lastError = `HTTP ${resp.status} pada ${path}`;
+        }
+      } catch (err: unknown) {
+        lastError = err instanceof Error ? err.message : 'Gagal menghubungi endpoint handover.';
+      }
+    }
+  }
+
+  const result: CbtHandoverPushResult = {
+    attemptedAt,
+    targetAppName: bundle.targetAppName,
+    targetBaseUrl: rawBase,
+    targetAppId: bundle.targetAppId,
+    pushedLive,
+    httpStatus,
+    usedEndpoint,
+    message: pushedLive
+      ? `Berhasil menyerahkan live ${bundle.registeredParticipants.length} peserta terdaftar (sistem + manual WA), ${bundle.savedFormattedContacts.length} kontak terformat, ${bundle.examResults.length} hasil ujian & ${bundle.chatHistoryNotes.length} catatan percakapan ke ${usedEndpoint}!`
+      : `Paket lengkap (${bundle.registeredParticipants.length} peserta terdaftar, ${bundle.savedFormattedContacts.length} kontak terformat, ${bundle.examResults.length} hasil ujian & ${bundle.chatHistoryNotes.length} catatan chat) telah dikompilasi & siap ditarik/diimpor oleh ${bundle.targetAppName} (push langsung: ${lastError}).`,
+    totalParticipantsSent: bundle.registeredParticipants.length,
+    totalSavedContactsSent: bundle.savedFormattedContacts.length,
+    totalExamResultsSent: bundle.examResults.length,
+    totalChatNotesSent: bundle.chatHistoryNotes.length,
+  };
+
+  return recordCbtHandoverPushResult(result);
+}
+
