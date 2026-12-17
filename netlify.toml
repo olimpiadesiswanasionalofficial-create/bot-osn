@@ -1,0 +1,5 @@
+[build]
+  publish = "dist/app/browser"
+
+[server]
+  path = "/api/*"

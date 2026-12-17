@@ -35,12 +35,7 @@
             ],
             "allowedCommonJsDependencies": [
               "*"
-            ],
-            "server": "src/main.server.ts",
-            "outputMode": "server",
-            "ssr": {
-              "entry": "src/server.ts"
-            }
+            ]
           },
           "configurations": {
             "production": {
@@ -98,6 +93,13 @@
                 "xlsx",
                 "pdfkit"
               ]
+            },
+            "node-server": {
+              "server": "src/main.server.ts",
+              "outputMode": "server",
+              "ssr": {
+                "entry": "src/ssr.ts"
+              }
             }
           },
           "defaultConfiguration": "production"
@@ -106,10 +108,10 @@
           "builder": "@angular/build:dev-server",
           "configurations": {
             "production": {
-              "buildTarget": "app:build:production"
+              "buildTarget": "app:build:production,node-server"
             },
             "development": {
-              "buildTarget": "app:build:development"
+              "buildTarget": "app:build:development,node-server"
             }
           },
           "defaultConfiguration": "development"
