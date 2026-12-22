@@ -3,9 +3,9 @@
   "version": "0.0.0",
   "scripts": {
     "ng": "ng",
-    "start": "ng serve",
-    "dev": "cross-env ng serve --port=3000 --host=0.0.0.0 --allowed-hosts=true ${DISABLE_HMR:+--live-reload=false}",
-    "build": "cross-env NG_BUILD_MAX_WORKERS=1 NG_BUILD_PARALLEL_TS=0 ng build",
+    "start": "NG_BUILD_MAX_WORKERS=1 NG_BUILD_PARALLEL_TS=0 NG_BUILD_TYPE_CHECK=0 NODE_OPTIONS=--max-old-space-size=1536 ng serve",
+    "dev": "NG_BUILD_MAX_WORKERS=1 NG_BUILD_PARALLEL_TS=0 NG_BUILD_TYPE_CHECK=0 NODE_OPTIONS=--max-old-space-size=1536 ng serve --port=3000 --host=0.0.0.0 --allowed-hosts=true ${DISABLE_HMR:+--live-reload=false}",
+    "build": "NG_BUILD_MAX_WORKERS=1 NG_BUILD_PARALLEL_TS=0 NODE_OPTIONS=--max-old-space-size=1792 ng build",
     "watch": "ng build --watch --configuration development",
     "test": "ng test",
     "lint": "ng lint",
